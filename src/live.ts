@@ -1,4 +1,5 @@
 import { APP_KEY } from './site'
+import type { GameProgress } from './game'
 import type { LogEntry } from './log'
 import type { BranchState } from './tree'
 import type { AuctionState, CatState } from './catAuction'
@@ -147,25 +148,13 @@ function readJson<T>(key: string): T | null {
   }
 }
 
-// Записать; если место в хранилище кончилось — убрать сохранённые партии других игр и попробовать ещё раз.
-// false — так и не записалось (пульт предупредит ведущего)
+// При отказе пульт предупредит ведущего. Прежние сохранения остаются на месте.
 function writeJson(key: string, value: unknown): boolean {
-  const gameId = key.slice(key.lastIndexOf(':') + 1) // партии этой же игры (и её репетицию) не трогаем
-  const text = JSON.stringify(value)
   try {
-    localStorage.setItem(key, text)
+    localStorage.setItem(key, JSON.stringify(value))
     return true
   } catch {
-    try {
-      for (const other of Object.keys(localStorage)) {
-        const partOfOther = other.startsWith(STATE_PREFIX) || other.startsWith(REHEARSAL_PREFIX)
-        if (partOfOther && !other.endsWith(':' + gameId)) localStorage.removeItem(other)
-      }
-      localStorage.setItem(key, text)
-      return true
-    } catch {
-      return false // хранилище недоступно — игра продолжится, но без сохранения
-    }
+    return false
   }
 }
 
@@ -177,55 +166,80 @@ function remove(key: string) {
   }
 }
 
-// Старое сохранение (одно на весь браузер) переезжает к своей игре
-function moveOld(oldKey: string, prefix: string) {
-  const old = readJson<Partial<LiveState>>(oldKey)
-  if (old?.game?.id && !readJson(prefix + old.game.id)) writeJson(prefix + old.game.id, old)
-  remove(oldKey)
+type SavedState = Partial<Omit<LiveState, 'game'>> & { game: GameProgress }
+
+// Старое сохранение читается и тогда, когда для его переноса пока не хватает места.
+function readParty<T extends SavedState>(gameId: string, prefix: string, oldKey: string): T | null {
+  const key = prefix + gameId
+  const saved = readJson<T>(key)
+  if (saved?.game?.id === gameId) return saved
+  const old = readJson<T>(oldKey)
+  if (old?.game?.id !== gameId) return null
+  if (writeJson(key, old)) remove(oldKey)
+  return old
+}
+
+function clearParty(gameId: string, prefix: string, oldKey: string) {
+  remove(prefix + gameId)
+  if (readJson<SavedState>(oldKey)?.game?.id === gameId) remove(oldKey)
 }
 
 // Сохранённая партия этой игры (на случай, если вкладку пульта случайно закрыли)
-export function loadState(gameId: string): Partial<LiveState> | null {
-  remove('svoya-igra:live') // сохранение самого старого вида больше не нужно
-  moveOld(OLD_STATE_KEY, STATE_PREFIX)
-  const saved = readJson<Partial<LiveState>>(STATE_PREFIX + gameId)
-  return saved?.game?.id === gameId ? saved : null
+export function loadState(gameId: string): SavedState | null {
+  return readParty(gameId, STATE_PREFIX, OLD_STATE_KEY)
 }
 
 // false — партия не записалась: если закрыть вкладку пульта, счёт пропадёт
 export function saveState(state: LiveState): boolean {
-  return writeJson(STATE_PREFIX + state.game.id, state)
+  // Форма совместима с прошлыми версиями. Тексты и оформление пульт берёт из самой игры.
+  const game: GameProgress = {
+    id: state.game.id,
+    teams: state.game.teams.map(({ id, score }) => ({ id, score })),
+    rounds: state.game.rounds.map((r) => ({
+      categories: r.categories.map((c) => ({
+        questions: c.questions.filter((q) => q.played).map(({ id }) => ({ id, played: true })),
+      })),
+    })),
+  }
+  return writeJson(STATE_PREFIX + game.id, { ...state, game })
 }
 
 export function clearState(gameId: string) {
-  remove(STATE_PREFIX + gameId)
+  clearParty(gameId, STATE_PREFIX, OLD_STATE_KEY)
 }
 
 // Начата ли у игры партия (для пометки в «Моих играх»)
 export function hasSavedState(gameId: string): boolean {
-  moveOld(OLD_STATE_KEY, STATE_PREFIX)
-  const saved = readJson<Partial<LiveState>>(STATE_PREFIX + gameId)
+  const saved = loadState(gameId)
   return !!saved?.game?.teams?.some((t) => t.score !== 0) || !!saved?.game?.rounds?.some((r) => r.categories.some((c) => c.questions.some((q) => q.played)))
 }
 
 // Репетиция: партия, какой она была до репетиции. Лежит отдельно — на случай перезагрузки пульта посреди репетиции.
 export function saveRehearsal(state: LiveState) {
-  writeJson(REHEARSAL_PREFIX + state.game.id, state)
+  return writeJson(REHEARSAL_PREFIX + state.game.id, state)
 }
 
 export function loadRehearsal(gameId: string): LiveState | null {
-  moveOld(OLD_REHEARSAL_KEY, REHEARSAL_PREFIX)
-  const saved = readJson<LiveState>(REHEARSAL_PREFIX + gameId)
-  return saved?.game?.id === gameId ? saved : null
+  return readParty<LiveState>(gameId, REHEARSAL_PREFIX, OLD_REHEARSAL_KEY)
 }
 
 export function clearRehearsal(gameId: string) {
-  remove(REHEARSAL_PREFIX + gameId)
+  clearParty(gameId, REHEARSAL_PREFIX, OLD_REHEARSAL_KEY)
+}
+
+// Если восстановление сорвётся, оставляем исходную партию для следующей попытки.
+export function restoreRehearsal(gameId: string): LiveState | null {
+  const original = loadRehearsal(gameId)
+  if (!original) return null
+  const restored = { ...original, rehearsal: false, video: null }
+  if (!saveState(restored)) return null
+  clearRehearsal(gameId)
+  return restored
 }
 
 // Пульт сломался на открытом вопросе: закрыть его в сохранённой партии (счёт и сыгранные ячейки остаются)
 export function closeSavedQuestion(gameId: string) {
-  const saved = readJson<Partial<LiveState>>(STATE_PREFIX + gameId)
+  const saved = loadState(gameId)
   if (!saved) return
   writeJson(STATE_PREFIX + gameId, {
     ...saved,
@@ -241,5 +255,5 @@ export function closeSavedQuestion(gameId: string) {
     shownMedia: null,
     shownText: null,
     resizeHall: false,
-  } satisfies Partial<LiveState>)
+  } satisfies SavedState)
 }

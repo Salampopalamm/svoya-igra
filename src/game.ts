@@ -427,9 +427,16 @@ export function updateQuestion(game: Game, questionId: string, change: (q: Quest
 // Содержимое игры (вопросы, файлы, названия) берём из `content` — это свежая версия из хранилища,
 // а ход партии (счёт команд и сыгранные вопросы) — из `progress`, сохранённой партии.
 // Нужно, чтобы правки в редакторе не терялись, если игра уже начата.
-export function mergeProgress(content: Game, progress: Game): Game {
+export type GameProgress = {
+  id: string
+  teams: Pick<Team, 'id' | 'score'>[]
+  rounds: { categories: { questions: Pick<Question, 'id' | 'played'>[] }[] }[]
+}
+
+export function mergeProgress(content: Game, progress: GameProgress): Game {
   const scores = new Map(progress.teams.map((t) => [t.id, t.score]))
-  const played = new Set(allQuestions(progress).filter((q) => q.played).map((q) => q.id))
+  const questions = progress.rounds.flatMap((r) => r.categories.flatMap((c) => c.questions))
+  const played = new Set(questions.filter((q) => q.played).map((q) => q.id))
 
   const withPlayed = allQuestions(content).reduce(
     (game, q) => (played.has(q.id) ? updateQuestion(game, q.id, (x) => ({ ...x, played: true })) : game),

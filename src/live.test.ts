@@ -1,6 +1,82 @@
-import { describe, expect, it } from 'vitest'
-import { formatTime, newTimer, pauseTimer, startTimer, timeLeft } from './live'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { formatTime, hasSavedState, loadRehearsal, loadState, newTimer, pauseTimer, restoreRehearsal, saveRehearsal, saveState, startTimer, timeLeft } from './live'
+import { mergeProgress } from './game'
+import { freshState } from './play'
+import { APP_KEY } from './site'
+import { cat, game, q, round, team } from './testing'
 import { clampSize, itemVar } from './theme'
+
+describe('сохранение хода партии', () => {
+  const entries: Record<string, string> = {}
+  const setItem = vi.fn((key: string, value: string) => { entries[key] = value })
+  const state = freshState(game([round([cat('Тема', [q(100, { played: true })])])], [team('А', 100)]))
+  const noSpace = () => { throw new DOMException('Нет места', 'QuotaExceededError') }
+
+  beforeEach(() => {
+    setItem.mockReset()
+    vi.stubGlobal('localStorage', Object.assign(entries, {
+      getItem: (key: string) => entries[key] ?? null,
+      setItem,
+      removeItem: (key: string) => { delete entries[key] },
+    }))
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    for (const key of Object.keys(entries)) delete entries[key]
+  })
+
+  it('ошибка записи оставляет прежние партии и копии для репетиции', () => {
+    saveState(state)
+    saveRehearsal(state)
+    const another = { ...state, game: { ...state.game, id: 'другая' } }
+    setItem.mockImplementation(noSpace)
+    expect(saveState(another)).toBe(false)
+    expect(loadState(state.game.id)?.game?.id).toBe(state.game.id)
+    expect(loadRehearsal(state.game.id)).toEqual(state)
+    expect(saveRehearsal(another)).toBe(false)
+  })
+
+  it('репетиция подтверждает запись исходной партии только при успехе', () => {
+    expect(saveRehearsal(state)).toBe(true)
+    setItem.mockImplementation(noSpace)
+    expect(saveRehearsal({ ...state, screenHidden: true })).toBe(false)
+    expect(loadRehearsal(state.game.id)).toEqual(state)
+  })
+
+  it('сохраняет счёт и сыгранные ячейки без текстов вопросов', () => {
+    expect(saveState(state)).toBe(true)
+    expect(setItem.mock.lastCall?.[1]).not.toContain('Вопрос за 100')
+    const saved = loadState(state.game.id)!
+    const category = state.game.rounds[0].categories[0]
+    const question = { ...category.questions[0], played: false, slides: [{ text: 'Исправленный вопрос' }] }
+    const content = { ...state.game, rounds: [round([cat('Новая тема', [question])])], teams: [{ ...state.game.teams[0], score: 0 }] }
+    const restored = mergeProgress(content, saved.game!)
+    expect(restored.teams[0].score).toBe(100)
+    expect(restored.rounds[0].categories[0].questions[0]).toEqual({ ...question, played: true })
+    expect(hasSavedState(state.game.id)).toBe(true)
+  })
+
+  it('после ошибки выхода из репетиции можно повторить и вернуть исходный счёт', () => {
+    saveRehearsal(state)
+    saveState({ ...state, rehearsal: true, game: { ...state.game, teams: [team('А', 900)] } })
+    setItem.mockImplementationOnce(noSpace)
+    expect(restoreRehearsal(state.game.id)).toBeNull()
+    expect(loadRehearsal(state.game.id)).toEqual(state)
+    expect(loadState(state.game.id)?.rehearsal).toBe(true)
+    expect(restoreRehearsal(state.game.id)).toEqual({ ...state, rehearsal: false })
+    expect(loadState(state.game.id)?.game.teams).toEqual([{ id: state.game.teams[0].id, score: 100 }])
+    expect(loadRehearsal(state.game.id)).toBeNull()
+  })
+
+  it('читает старую партию даже при нехватке места для переноса', () => {
+    const key = APP_KEY + ':live:v2'
+    entries[key] = JSON.stringify(state)
+    setItem.mockImplementation(noSpace)
+    expect(loadState(state.game.id)).toEqual(state)
+    expect(entries[key]).toBeDefined()
+    expect(hasSavedState(state.game.id)).toBe(true)
+  })
+})
 
 describe('таймер вопроса', () => {
   it('у вопроса без времени таймера нет', () => {

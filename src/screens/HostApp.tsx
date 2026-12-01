@@ -17,7 +17,7 @@ import {
   clearRehearsal,
   clearState,
   hallMouseOn,
-  loadRehearsal,
+  restoreRehearsal,
   loadState,
   newTimer,
   saveRehearsal,
@@ -74,7 +74,6 @@ import {
   unlockQuestion,
   unlockRound,
   viewPlayedCell,
-  withClosed,
   adjustScore as adjustScoreIn,
   closeQuestion as closeQuestionIn,
   markAll as markAllIn,
@@ -103,10 +102,11 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
       turnTeamId: exists(saved.turnTeamId) ? saved.turnTeamId : (game.teams[0]?.id ?? null),
       triedTeamIds: (saved.triedTeamIds ?? []).filter(exists),
       video: null, // видео после перезагрузки не продолжаем само — ведущий запустит снова
-      rehearsal: !!saved.rehearsal && !!loadRehearsal(initialGame.id), // без запомненной партии репетиция не продолжится
+      rehearsal: !!saved.rehearsal,
     }
   })
   const [history, setHistory] = useState<LiveState[]>([]) // для Ctrl+Z, только на пульте
+  const [rehearsalError, setRehearsalError] = useState<string | null>(null)
   const historyBeforeRehearsal = useRef<LiveState[]>([]) // Ctrl+Z до репетиции — вернём после неё
   const [lastCell, setLastCell] = useState(-1) // какой вопрос репетиции открывали последним (номер в rehearsalCells)
   const [previewMode, setPreviewMode] = useState(false) // только на пульте
@@ -465,7 +465,12 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
 
   function startRehearsal() {
     if (live.rehearsal || current) return
-    saveRehearsal(live)
+    if (!saveRehearsal(live)) {
+      setSettingsOpen(false)
+      setRehearsalError('Репетиция не началась. Браузер не смог сохранить исходный счёт и ход партии. Проверьте свободное место и разрешение на хранение данных, затем нажмите «Репетиция» ещё раз.')
+      return
+    }
+    setRehearsalError(null)
     historyBeforeRehearsal.current = history
     setHistory([])
     setPreview(null)
@@ -474,9 +479,14 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
   }
 
   function endRehearsal() {
-    const before = loadRehearsal(game.id)
-    clearRehearsal(game.id)
-    setLive(before && before.game.id === game.id ? { ...before, rehearsal: false, video: null } : { ...withClosed(live), rehearsal: false })
+    const restored = restoreRehearsal(game.id)
+    if (!restored) {
+      setSettingsOpen(false)
+      setRehearsalError('Пока не удалось восстановить исходную партию. Репетиция ещё идёт. Проверьте хранилище браузера и нажмите «Закончить репетицию» ещё раз.')
+      return
+    }
+    setRehearsalError(null)
+    setLive(restored)
     setHistory(historyBeforeRehearsal.current)
     historyBeforeRehearsal.current = []
     setLastCell(-1)
@@ -505,6 +515,7 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
   }
 
   function resetGame() {
+    setRehearsalError(null)
     clearRehearsal(game.id)
     historyBeforeRehearsal.current = []
     clearState(game.id)
@@ -993,6 +1004,11 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
         quiet={!!current}
       />
 
+      {rehearsalError && (
+        <div role="alert" className="rounded-xl border-2 border-white bg-cell px-5 py-3 font-semibold">
+          {rehearsalError}
+        </div>
+      )}
       {partyUnsaved && (
         <div role="alert" className="rounded-xl border-2 border-white bg-cell px-5 py-3 font-semibold">
           ⚠ Браузер не даёт сохранить ход партии (закончилось место или в настройках браузера запрещено хранить данные сайтов).
