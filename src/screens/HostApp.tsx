@@ -1,4 +1,5 @@
-import { APP_KEY } from '../site'
+import { APP_KEY, IS_DEV_SITE } from '../site'
+import { observeHost, releaseHostTrace, timerExpired } from '../feedbackTrace'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import Board from '../components/Board'
 import SizeSliders from '../components/SizeSliders'
@@ -121,6 +122,10 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
 
   const channelRef = useRef<BroadcastChannel | null>(null)
   const liveRef = useRef(live)
+  const traceBoundary = useRef('')
+  useEffect(() => {
+    if (IS_DEV_SITE) return releaseHostTrace
+  }, [])
   const hallActionRef = useRef<(action: HallAction) => void>(() => undefined) // свежий обработчик нажатий из зала
 
   const { game, current, slideIndex, showAnswer, answeringTeamId, turnTeamId, triedTeamIds, screenHidden } = live
@@ -172,6 +177,10 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
     // eslint-disable-next-line react/set-state-in-effect
     setPartyUnsaved(!saveState(live))
     channelRef.current?.postMessage({ type: 'state', state: live } satisfies Message)
+    if (IS_DEV_SITE) {
+      observeHost(live, traceBoundary.current)
+      traceBoundary.current = ''
+    }
   }, [live])
 
   // Действие, которое можно отменить через Ctrl+Z
@@ -184,6 +193,7 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
   function undo() {
     const previous = history[history.length - 1]
     if (!previous) return
+    if (IS_DEV_SITE) traceBoundary.current = 'Отмена действия'
     setHistory((h) => h.slice(0, -1))
     setLive(previous)
     setPreview(null)
@@ -471,12 +481,14 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
     setPreview(null)
     setPreviewMode(false)
     setLive({ ...live, rehearsal: true })
+    if (IS_DEV_SITE) traceBoundary.current = 'Начата репетиция'
   }
 
   function endRehearsal() {
     const before = loadRehearsal(game.id)
     clearRehearsal(game.id)
     setLive(before && before.game.id === game.id ? { ...before, rehearsal: false, video: null } : { ...withClosed(live), rehearsal: false })
+    if (IS_DEV_SITE) traceBoundary.current = 'Выход из репетиции'
     setHistory(historyBeforeRehearsal.current)
     historyBeforeRehearsal.current = []
     setLastCell(-1)
@@ -508,6 +520,7 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
     clearRehearsal(game.id)
     historyBeforeRehearsal.current = []
     clearState(game.id)
+    if (IS_DEV_SITE) traceBoundary.current = 'Новая партия'
     setLive(freshState({ ...initialGame, theme: game.theme })) // вид команд, выбранный в игре, оставляем
     setHistory([])
     setPreview(null)
@@ -1039,6 +1052,7 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
             onPinTimer={pinTimer}
             viewOnly={!!live.viewOnly}
             onTimeUp={() => {
+              if (IS_DEV_SITE) timerExpired(live.timer?.endsAt ?? Date.now())
               if (game.theme.sounds.enabled) playTimeUp()
             }}
             final={final ? <FinalAnswers game={game} final={final} onMark={finalMark} onReveal={finalReveal} /> : undefined}

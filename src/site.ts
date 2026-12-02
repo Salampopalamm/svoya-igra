@@ -22,9 +22,21 @@ export const BUILD_VERSION = buildVersion(
 // Анкета замечания на GitHub (шаблоны — .github/ISSUE_TEMPLATE в main). Версия сайта подставляется
 // в поле «Версия» (id `version` в шаблоне), чтобы тестировщику не переписывать её вручную.
 export const ISSUES_URL = 'https://github.com/Salampopalamm/svoya-igra/issues/new'
-export function issueUrl(template: 'bug.yml' | 'idea.yml', version: string): string {
+export type IssueTemplate = 'bug.yml' | 'improvement.yml' | 'idea.yml'
+
+export function feedbackScreen(hash: string): string {
+  if (hash.startsWith('#/play/')) return 'Пульт ведущего'
+  if (hash.startsWith('#/edit/')) return 'Редактор игры'
+  if (hash.startsWith('#/teams/')) return 'Команды и игроки'
+  if (hash === '#/new') return 'Быстрая игра'
+  if (hash === '#/screen') return 'Экран зала'
+  return 'Мои игры'
+}
+
+export function issueUrl(template: IssueTemplate, version: string, context = ''): string {
   const url = `${ISSUES_URL}?template=${template}`
-  return version ? `${url}&version=${encodeURIComponent(version)}` : url
+  return url + (version ? `&version=${encodeURIComponent(version)}` : '') +
+    (context ? `&context=${encodeURIComponent(context)}` : '')
 }
 
 // Начало всех имён в хранилище. У основного сайта — как было всегда, чтобы игры не потерялись.
