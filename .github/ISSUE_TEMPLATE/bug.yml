@@ -27,6 +27,14 @@ body:
       label: Версия
       description: Подставится сам, если открыл анкету кнопкой на тестовом сайте. Иначе — перепиши из красной метки DEV в левом нижнем углу
       placeholder: 27.11 · 96da391
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: Как часто повторяется? (по желанию)
+      options:
+        - Заметил один раз
+        - Иногда
+        - Каждый раз
   - type: input
     id: context
     attributes:
@@ -36,6 +44,7 @@ body:
     id: steps
     attributes:
       label: После какого действия? (по желанию)
+      description: Если обновлял страницу, напиши, помогло ли это.
   - type: textarea
     id: expected
     attributes:
@@ -43,5 +52,5 @@ body:
   - type: textarea
     id: trace
     attributes:
-      label: Журнал момента
-      description: Подставляется из черновика. Если журнал длинный, приложите скачанный файл.
+      label: Журнал и диагностика
+      description: Подставляется из черновика. Если отчёт длинный, приложи скачанный файл.
