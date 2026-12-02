@@ -1,6 +1,9 @@
 import Dexie, { type EntityTable } from 'dexie'
 import { APP_KEY, BUILD_VERSION, feedbackScreen, issueUrl, type IssueTemplate } from './site'
 import { hostTrace, type MomentTrace } from './feedbackTrace'
+import { hallDiagnosticsAt, readLastFailure } from './feedbackDiagnostics'
+
+export type ReportTopic = 'question' | 'hall' | 'media' | 'failure' | 'none'
 
 export type FeedbackDraft = MomentTrace & {
   id: string
@@ -14,6 +17,8 @@ export type FeedbackDraft = MomentTrace & {
   status: 'draft' | 'opened' | 'sent'
   issue: string
   viewport: string
+  topic?: ReportTopic
+  diagnostics?: { hall?: string; media?: string; failure?: string }
 }
 export const RECHECK_URL = 'https://github.com/Salampopalamm/svoya-igra/issues?q=' +
   encodeURIComponent('is:issue is:open label:проверить')
@@ -43,11 +48,14 @@ export async function writeDraft(d: FeedbackDraft, original?: FeedbackDraft, ima
 
 export function captureMoment(hash: string): FeedbackDraft {
   const trace = hostTrace(hash)?.capture()
+  const hall = hallDiagnosticsAt(hash)
+  const failure = readLastFailure()
   return {
     id: crypto.randomUUID(), at: Date.now(), version: BUILD_VERSION, screen: feedbackScreen(hash),
     note: '', element: '', hall: false, wider: false, status: 'draft', issue: '',
     viewport: `${window.innerWidth} × ${window.innerHeight}`,
     report: trace?.report ?? '', previous: trace?.previous ?? '',
+    diagnostics: { ...hall, failure },
   }
 }
 
@@ -57,6 +65,8 @@ export function draftContext(d: FeedbackDraft) {
 }
 
 export function reportText(d: FeedbackDraft) {
+  if (d.topic === 'none') return ''
+  if (d.topic && d.topic !== 'question') return d.diagnostics?.[d.topic] ?? ''
   return [d.wider && d.previous, d.report].filter(Boolean).join('\n\n')
 }
 

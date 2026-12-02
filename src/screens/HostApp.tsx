@@ -1,6 +1,7 @@
 import { APP_KEY, IS_DEV_SITE } from '../site'
 import { observeHost, releaseHostTrace, timerExpired } from '../feedbackTrace'
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { HallDiagnostics, registerHallDiagnostics } from '../feedbackDiagnostics'
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import Board from '../components/Board'
 import SizeSliders from '../components/SizeSliders'
 import PreviewView from '../components/PreviewView'
@@ -28,7 +29,7 @@ import {
   type HallStatus,
   type Message,
 } from '../live'
-import { VideoContext, type VideoCommand } from '../videoControl'
+import { VideoContext, type VideoCommand, type VideoControl } from '../videoControl'
 import { playTimeUp } from '../sounds'
 import { updateStoredGame } from '../db'
 import { hiddenQuestions, mergeProgress, nextTeamId, rehearsalCells, roundById, updateQuestion } from '../game'
@@ -85,6 +86,12 @@ import {
 
 const HISTORY_LIMIT = 50
 
+function sendHallState(channel: BroadcastChannel | null, state: LiveState, diagnostics?: HallDiagnostics) {
+  if (!channel) return
+  const diagnostic = diagnostics?.sent(state.video, Date.now())
+  channel.postMessage({ type: 'state', state, ...(diagnostic && { diagnostic }) } satisfies Message)
+}
+
 // Пульт ведущего: управляет игрой и передаёт состояние экрану зала.
 export default function HostApp({ initialGame }: { initialGame: Game }) {
   // Если вкладку закрывали посреди этой же игры — продолжаем с того же места.
@@ -123,10 +130,17 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
 
   const channelRef = useRef<BroadcastChannel | null>(null)
   const liveRef = useRef(live)
+  const [diagnostics] = useState(() => IS_DEV_SITE ? new HallDiagnostics(crypto.randomUUID()) : undefined)
+  const reportAudio = useCallback<NonNullable<VideoControl['onAudioDiagnostic']>>((signal, code) => {
+    diagnostics?.audio(signal, Date.now(), code)
+  }, [diagnostics])
   const traceBoundary = useRef('')
   useEffect(() => {
     if (IS_DEV_SITE) return releaseHostTrace
   }, [])
+  useEffect(() => {
+    if (diagnostics) return registerHallDiagnostics(`#/play/${encodeURIComponent(initialGame.id)}`, diagnostics)
+  }, [diagnostics, initialGame.id])
   const hallActionRef = useRef<(action: HallAction) => void>(() => undefined) // свежий обработчик нажатий из зала
 
   const { game, current, slideIndex, showAnswer, answeringTeamId, turnTeamId, triedTeamIds, screenHidden } = live
@@ -143,9 +157,16 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
     const channel = new BroadcastChannel(CHANNEL)
     channelRef.current = channel
     channel.onmessage = (e: MessageEvent<Message>) => {
-      if (e.data.type === 'hello') channel.postMessage({ type: 'state', state: liveRef.current } satisfies Message)
-      if (e.data.type === 'hall') setHallStatus(e.data.status)
-      if (e.data.type === 'hall-media') setHallMedia({ done: e.data.done, total: e.data.total })
+      if (e.data.type === 'hello') sendHallState(channel, liveRef.current, diagnostics)
+      if (e.data.type === 'hall') {
+        setHallStatus(e.data.status)
+        diagnostics?.updateStatus(e.data.status)
+      }
+      if (e.data.type === 'hall-media') {
+        setHallMedia({ done: e.data.done, total: e.data.total })
+        diagnostics?.updateFiles(e.data)
+      }
+      if (e.data.type === 'hall-diagnostic') diagnostics?.accept(e.data.report, Date.now())
       if (e.data.type === 'hall-action') hallActionRef.current(e.data.action)
       // Второй пульт: отзываемся, чтобы и он знал о нас, и показываем предупреждение
       if (e.data.type === 'host' && e.data.instance !== instance) {
@@ -168,7 +189,7 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
       channel.close()
       channelRef.current = null
     }
-  }, [])
+  }, [diagnostics])
 
   // При каждом изменении: сохранить и отправить в зал. Не записалось — предупреждаем ведущего
   const [partyUnsaved, setPartyUnsaved] = useState(false)
@@ -177,12 +198,12 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
     // Записать в хранилище браузера можно только здесь, а результат нужен на экране — поэтому setState в эффекте
     // eslint-disable-next-line react/set-state-in-effect
     setPartyUnsaved(!saveState(live))
-    channelRef.current?.postMessage({ type: 'state', state: live } satisfies Message)
+    sendHallState(channelRef.current, live, diagnostics)
     if (IS_DEV_SITE) {
       observeHost(live, traceBoundary.current)
       traceBoundary.current = ''
     }
-  }, [live])
+  }, [live, diagnostics])
 
   // Действие, которое можно отменить через Ctrl+Z
   function commit(next: LiveState) {
@@ -1052,7 +1073,7 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
           onClose={() => setPreview(null)}
         />
       ) : current && currentCell.category && currentCell.question ? (
-        <VideoContext.Provider value={{ video: live.video, send: sendVideo }}>
+        <VideoContext.Provider value={{ video: live.video, send: sendVideo, onAudioDiagnostic: diagnostics ? reportAudio : undefined }}>
           <QuestionView
             categoryTitle={final ? `Финал · ${currentCell.category.title}` : currentCell.category.title}
             question={currentCell.question}

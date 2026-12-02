@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { liveQuery } from 'dexie'
 import { BUILD_VERSION, type IssueTemplate } from '../site'
-import { analysisReport, captureMoment, downloadFile, draftContext, drafts, formLink, RECHECK_URL, removeDraft, reportText, writeDraft, type FeedbackDraft } from '../feedbackDrafts'
+import { analysisReport, captureMoment, downloadFile, draftContext, drafts, formLink, RECHECK_URL, removeDraft, reportText, writeDraft, type FeedbackDraft, type ReportTopic } from '../feedbackDrafts'
 import { hostTrace } from '../feedbackTrace'
 import FeedbackImage from './FeedbackImage'
 import TesterGuide from './TesterGuide'
@@ -144,16 +144,27 @@ function Feedback({ hash }: { hash: string }) {
             setRect(undefined)
             setMode('pick')
           }}>{draft.element ? 'Выбрать другой элемент' : 'Указать элемент на экране'}</button>}
-          {draft.report && <details className="my-2">
-            <summary className="min-h-11 cursor-pointer py-2">Журнал момента</summary>
-            {draft.previous && <label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={draft.wider}
+          {(draft.report || draft.diagnostics?.hall || draft.diagnostics?.media || draft.diagnostics?.failure) && <details className="my-2">
+            <summary className="min-h-11 cursor-pointer py-2">Журнал и диагностика</summary>
+            <label className="block text-sm">Что приложить к багу
+              <select value={draft.topic ?? (draft.report ? 'question' : 'none')} onChange={event => change({ topic: event.target.value as ReportTopic })}
+                className="mt-1 block min-h-11 w-full rounded border border-line bg-cell p-2">
+                {draft.report && <option value="question">Журнал вопроса</option>}
+                {draft.diagnostics?.hall && <option value="hall">Связь с залом и размер окна</option>}
+                {draft.diagnostics?.media && <option value="media">Видео и звук</option>}
+                {draft.diagnostics?.failure && <option value="failure">Последний сбой сайта</option>}
+                <option value="none">Без диагностики</option>
+              </select>
+            </label>
+            {(!draft.topic || draft.topic === 'question') && draft.previous && <label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={draft.wider}
               onChange={e => change({ wider: e.target.checked })} /> Добавить предыдущий раздел</label>}
-            <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-cell p-2 text-xs">{reportText(draft)}</pre>
+            {reportText(draft) ? <pre className="my-2 max-h-64 overflow-auto whitespace-pre-wrap rounded bg-cell p-2 text-xs">{reportText(draft)}</pre> :
+              <p className="my-2 text-sm text-muted">Сейчас к анкете будет приложена только заметка с данными экрана и версии.</p>}
             <button type="button" className={BUTTON} onClick={async () => {
               try { await navigator.clipboard.writeText(analysisReport(draft)); setCopied(true) }
-              catch { setError('Браузер не разрешил копирование. Можно скачать журнал момента.') }
+              catch { setError('Браузер не разрешил копирование. Можно скачать отчёт.') }
             }}>{copied ? 'Отчёт скопирован' : 'Скопировать для разбора'}</button>
-            <button type="button" className={BUTTON} onClick={() => downloadFile(new Blob([analysisReport(draft)], { type: 'text/plain;charset=utf-8' }), 'журнал-момента.txt')}>Скачать журнал момента</button>
+            <button type="button" className={BUTTON} onClick={() => downloadFile(new Blob([analysisReport(draft)], { type: 'text/plain;charset=utf-8' }), 'отчёт-о-замечании.txt')}>Скачать отчёт</button>
           </details>}
           <FeedbackImage key={draft.id} id={draft.id} onError={setError} save={async blob => {
             setBusy(true)
@@ -161,7 +172,7 @@ function Feedback({ hash }: { hash: string }) {
             finally { setBusy(false) }
           }} />
           <p className="mt-3 text-sm text-muted">Выберите анкету. Она откроется на GitHub.</p>
-          {formLink(draft, 'bug.yml').manual && <p className="text-sm text-amber-300">Журнал слишком длинный для ссылки. Скачайте его выше и приложите к багу.</p>}
+          {formLink(draft, 'bug.yml').manual && <p className="text-sm text-amber-300">Отчёт слишком длинный для ссылки. Скачайте его выше и приложите к багу.</p>}
           <div className="my-3 grid gap-2">
             {FORMS.map(({ template, name, hint }) => (
               <a key={template} href={formLink(draft, template).href} target="_blank" rel="noopener noreferrer"

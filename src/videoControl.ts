@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, type RefObject } from 'react'
 import type { VideoState } from './live'
+import type { MediaSignal } from './feedbackDiagnostics'
 
 export type VideoCommand = { playing?: boolean; time?: number; volume?: number }
 
@@ -8,6 +9,8 @@ export type VideoControl = {
   video: VideoState | null
   send?: (mediaId: string, command: VideoCommand) => void
   onBlocked?: () => void // в зале: браузер не дал включить звук
+  onDiagnostic?: (signal: MediaSignal, seq?: number, code?: number) => void
+  onAudioDiagnostic?: (signal: 'ready' | 'playing' | 'waiting' | 'missing' | 'error', code?: number) => void
   freePlay?: boolean // предпросмотр в редакторе: видео «как в зале», но с обычными кнопками плеера
 }
 
@@ -19,7 +22,12 @@ export function useVideoControl() {
 
 // Видео на странице слушается команд ведущего: перематывает, запускает, останавливает, меняет громкость.
 // onBlocked — браузер не дал играть со звуком (окно зала ещё не кликали).
-export function useFollowVideo(ref: RefObject<HTMLVideoElement | null>, state: VideoState | null, onBlocked?: () => void) {
+export function useFollowVideo(
+  ref: RefObject<HTMLVideoElement | null>,
+  state: VideoState | null,
+  onBlocked?: VideoControl['onBlocked'],
+  onDiagnostic?: VideoControl['onDiagnostic'],
+) {
   const seq = state?.seq
   const volume = state?.volume ?? 1
 
@@ -31,7 +39,9 @@ export function useFollowVideo(ref: RefObject<HTMLVideoElement | null>, state: V
       el.pause()
       return
     }
-    el.play().catch(() => {
+    el.play().catch((error: unknown) => {
+      const name = error instanceof Error ? error.name : ''
+      if (name !== 'AbortError') onDiagnostic?.(name === 'NotAllowedError' ? 'blocked' : 'play-failed', seq)
       // Без клика по окну браузер разрешает видео только без звука — играем так, чтобы картинка не встала
       if (el.muted) return
       el.muted = true

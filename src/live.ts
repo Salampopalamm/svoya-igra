@@ -1,4 +1,5 @@
 import { APP_KEY } from './site'
+import type { HallDiagnostic, HallStamp } from './feedbackDiagnostics'
 import type { GameProgress } from './game'
 import type { LogEntry } from './log'
 import type { BranchState } from './tree'
@@ -99,10 +100,11 @@ export function formatTime(ms: number): string {
 }
 
 export type Message =
-  | { type: 'state'; state: LiveState } // пульт → зал
+  | { type: 'state'; state: LiveState; diagnostic?: HallStamp } // пульт → зал, номер отправки только на DEV
   | { type: 'hello' } // зал → пульт: «пришли состояние»
   | { type: 'hall'; status: HallStatus } // зал → пульт: ждёт клика / готов (звук разрешён) / закрыт
-  | { type: 'hall-media'; done: number; total: number } // зал → пульт: сколько файлов игры уже загружено
+  | { type: 'hall-media'; done: number; total: number; broken?: number } // зал → пульт: сколько файлов игры проверено
+  | { type: 'hall-diagnostic'; report: HallDiagnostic } // DEV: подтверждение получения состояния и события видео
   | { type: 'hall-action'; action: HallAction } // зал → пульт: ведущий нажал мышью на экране зала
   | { type: 'host'; instance: string; reply?: boolean } // пульт → пультам: «я открыт» (два пульта сразу — предупреждение)
   | { type: 'host-bye'; instance: string } // пульт закрылся

@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { setHallStamp, type HallStamp, type MediaSignal } from '../feedbackDiagnostics'
+import { IS_DEV_SITE } from '../site'
 import Board from '../components/Board'
 import ScreenQuestion from '../components/ScreenQuestion'
 import Scoreboard from '../components/Scoreboard'
@@ -28,6 +30,7 @@ import { VideoContext } from '../videoControl'
 
 // По залу уже щёлкнули (звук разрешён). Помним и после сбоя: зал перезапускается без заставки.
 let startedBefore = false
+const hallViewport = () => ({ width: window.innerWidth, height: window.innerHeight })
 
 // Экран зала: только показывает то, что прислал пульт. Ответ виден, лишь когда ведущий его открыл.
 export default function ScreenApp() {
@@ -36,6 +39,7 @@ export default function ScreenApp() {
   const [started, setStarted] = useState(startedBefore)
   const [barDown, setBarDown] = useState(false) // плашку «Растянуть» можно опустить вниз, чтобы не закрывала шапку
   const channelRef = useRef<BroadcastChannel | null>(null)
+  const stampRef = useRef<HallStamp>(undefined)
   const startedRef = useRef(started)
   // Файлы игры загружаем заранее, ещё на заставке; сколько готово — сообщаем пульту
   const media = usePreload(live?.game)
@@ -44,19 +48,37 @@ export default function ScreenApp() {
   useEffect(() => {
     const channel = new BroadcastChannel(CHANNEL)
     channelRef.current = channel
+    if (IS_DEV_SITE) setHallStamp()
     const report = (status: HallStatus) => channel.postMessage({ type: 'hall', status } satisfies Message)
     channel.onmessage = (e: MessageEvent<Message>) => {
       if (e.data.type !== 'state') return
       setLive(e.data.state)
+      if (IS_DEV_SITE) {
+        const stamp = e.data.diagnostic
+        stampRef.current = stamp
+        setHallStamp(stamp)
+        if (stamp) channel.postMessage({ type: 'hall-diagnostic', report: {
+          kind: 'received', stamp, viewport: hallViewport(),
+        } } satisfies Message)
+      }
       report(startedRef.current ? 'ready' : 'waiting-click') // пульт мог открыться позже зала — напоминаем о себе
       const m = mediaRef.current
-      if (m) channel.postMessage({ type: 'hall-media', done: m.done, total: m.total } satisfies Message)
+      if (m) channel.postMessage({ type: 'hall-media', done: m.done, total: m.total,
+        ...(IS_DEV_SITE && { broken: m.broken.length }) } satisfies Message)
     }
     channel.postMessage({ type: 'hello' } satisfies Message) // попросить у пульта текущее состояние
     const onClose = () => report('closed')
+    const onResize = () => {
+      const stamp = stampRef.current
+      if (stamp) channel.postMessage({ type: 'hall-diagnostic', report: {
+        kind: 'viewport', stamp, viewport: hallViewport(),
+      } } satisfies Message)
+    }
+    if (IS_DEV_SITE) window.addEventListener('resize', onResize)
     window.addEventListener('pagehide', onClose)
     return () => {
       window.removeEventListener('pagehide', onClose)
+      window.removeEventListener('resize', onResize)
       channel.close()
       channelRef.current = null
     }
@@ -64,8 +86,16 @@ export default function ScreenApp() {
 
   useEffect(() => {
     mediaRef.current = media
-    if (media) channelRef.current?.postMessage({ type: 'hall-media', done: media.done, total: media.total } satisfies Message)
+    if (media) channelRef.current?.postMessage({ type: 'hall-media', done: media.done, total: media.total,
+      ...(IS_DEV_SITE && { broken: media.broken.length }) } satisfies Message)
   }, [media])
+
+  const reportVideo = useCallback((signal: MediaSignal, seq?: number, code?: number) => {
+    const stamp = stampRef.current
+    if (stamp) channelRef.current?.postMessage({ type: 'hall-diagnostic', report: {
+      kind: 'media', stamp, signal, seq, code,
+    } } satisfies Message)
+  }, [])
 
   function start() {
     setStarted(true)
@@ -187,7 +217,7 @@ export default function ScreenApp() {
     category && question && intro ? (
       <CatAuctionScreen game={game} category={category} question={question} turnTeamId={live.turnTeamId} auction={auctionState} />
     ) : category && question ? (
-      <VideoContext.Provider value={{ video: live.video ?? null, onBlocked: soundBlocked }}>
+      <VideoContext.Provider value={{ video: live.video ?? null, onBlocked: soundBlocked, onDiagnostic: IS_DEV_SITE ? reportVideo : undefined }}>
         <ScreenQuestion
           title={final ? `Финал · ${category.title}` : (questionTitle ?? undefined)}
           question={question}
@@ -250,7 +280,10 @@ export default function ScreenApp() {
         {live.shownMedia && (
           <div key={live.shownMedia.id} className="anim-appear fixed inset-0 z-40 flex items-center justify-center bg-bg p-10">
             <VideoContext.Provider
-              value={{ video: { mediaId: live.shownMedia.id, playing: true, time: 0, volume: 1, seq: 1 }, onBlocked: soundBlocked }}
+              value={{
+                video: { mediaId: live.shownMedia.id, playing: true, time: 0, volume: 1, seq: 1 },
+                onBlocked: soundBlocked, onDiagnostic: IS_DEV_SITE ? reportVideo : undefined,
+              }}
             >
               <MediaView media={live.shownMedia} mode="hall" className="max-h-full max-w-full" />
             </VideoContext.Provider>

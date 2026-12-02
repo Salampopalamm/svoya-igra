@@ -33,3 +33,14 @@ it('готовый текст для анализа содержит верси�
   expect(analysisReport(draft)).not.toContain(draft.previous)
   expect(analysisReport({ ...draft, wider: true })).toContain(draft.previous)
 })
+
+it('передаёт в анкету только выбранный раздел диагностики', () => {
+  const withDiagnostics = { ...draft, wider: true, diagnostics: { hall: 'Зал получил состояние', media: 'Видео играет', failure: 'Ошибка' } }
+  for (const topic of ['hall', 'media', 'failure', 'none'] as const) {
+    const selected = { ...withDiagnostics, topic }
+    const expected = topic === 'none' ? null : withDiagnostics.diagnostics[topic]
+    expect(new URL(formLink(selected, 'bug.yml').href).searchParams.get('trace')).toBe(expected)
+    expect(analysisReport(selected)).not.toContain(draft.report)
+    expect(new URL(formLink(selected, 'idea.yml').href).searchParams.get('trace')).toBeNull()
+  }
+})
