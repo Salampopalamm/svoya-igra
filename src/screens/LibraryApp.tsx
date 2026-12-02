@@ -1,27 +1,40 @@
 import { useEffect, useState } from 'react'
 import {
+  deleteDraft,
   deleteGame,
-  deleteMediaFiles,
   deleteMediaIfUnused,
+  deleteUnusedMedia,
   findBigImages,
   findUnusedMedia,
   listGames,
   mediaBytes,
+  migrateLegacyDraft,
   protectStorage,
   saveGame,
   shrinkStoredImages,
   storageUsed,
+  watchDrafts,
 } from '../db'
 import { allMediaIds, copyGame } from '../game'
 import { exportedAt, exportFileName, exportGame, importGame, markExported } from '../gameFile'
 import { clearRehearsal, clearState, hasSavedState } from '../live'
 import type { Game } from '../types'
+import { DRAFT_STEPS, draftHref, draftStep, hasDraftChanges, type StoredDraft } from '../wizard'
 
 const BIG_ZIP = 500 * 1024 * 1024 // файл игры больше — предупреждаем: собирается и открывается целиком в памяти
+const draftDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' })
 
 // Стартовый экран «Мои игры»: создать игру, открыть файл, список своих игр.
 export default function LibraryApp() {
   const [games, setGames] = useState<Game[] | null>(null)
+  const [drafts, setDrafts] = useState<StoredDraft[]>([])
+  const [draftLoadError, setDraftLoadError] = useState(false)
+
+  useEffect(() => {
+    const stop = watchDrafts((saved) => setDrafts(saved.filter(hasDraftChanges)), () => setDraftLoadError(true))
+    void migrateLegacyDraft().catch(() => setDraftLoadError(true))
+    return stop
+  }, [])
 
   function reload() {
     listGames().then(setGames) // испорченные игры listGames чинит сам
@@ -35,7 +48,7 @@ export default function LibraryApp() {
   useEffect(() => {
     void protectStorage().then(setSafe)
   }, [])
-  // Ненужные файлы (ни в одной игре и ни в черновике) — можно убрать одной кнопкой
+  // Ненужные файлы — можно убрать одной кнопкой
   const [unused, setUnused] = useState<{ ids: string[]; bytes: number } | null>(null)
   // Большие фото, добавленные до того, как программа стала их уменьшать, — тоже одной кнопкой
   const [bigImages, setBigImages] = useState<{ ids: string[]; bytes: number } | null>(null)
@@ -47,10 +60,10 @@ export default function LibraryApp() {
 
   async function removeUnused() {
     if (!unused?.ids.length) return
-    const text = `Убрать ${unused.ids.length} файл(ов), ${formatSize(unused.bytes)}? Они не используются ни в одной игре и ни в черновике «Быстрой игры».`
+    const text = `Убрать ${unused.ids.length} файл(ов), ${formatSize(unused.bytes)}? Они не используются ни в играх, ни в черновиках.`
     if (!window.confirm(text)) return
-    await deleteMediaFiles(unused.ids)
-    setMessage({ text: `Убрано: ${formatSize(unused.bytes)}.` })
+    await deleteUnusedMedia(unused.ids)
+    setMessage({ text: 'Ненужные файлы убраны.' })
     reload()
   }
 
@@ -93,7 +106,36 @@ export default function LibraryApp() {
   const [busy, setBusy] = useState<string | null>(null) // что сейчас делается: «Открываю…», «Собираю файл…»
   const [message, setMessage] = useState<{ text: string; error?: boolean; details?: string[] } | null>(null)
 
-  // Открыть файл игры (.zip) или пакет SIGame (.siq): игра со всеми картинками и музыкой появится в списке
+  async function sendDraft(draft: StoredDraft) {
+    setMessage(null)
+    setBusy('Собираю файл черновика…')
+    try {
+      const { downloadDraft } = await import('../draftFile')
+      await downloadDraft(draft)
+      setMessage({ text: 'Черновик скачан.' })
+    } catch (error) {
+      setMessage({ text: error instanceof Error ? error.message : 'Не получилось скачать черновик.', error: true })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function removeDraft(draft: StoredDraft) {
+    if (!window.confirm(`Удалить черновик «${draft.title.trim() || 'Игра без названия'}»? Это нельзя отменить.`)) return
+    setMessage(null)
+    setBusy('Удаляю черновик…')
+    try {
+      await deleteDraft(draft.id)
+      setMessage({ text: 'Черновик удалён.' })
+      reload()
+    } catch {
+      setMessage({ text: 'Не получилось удалить черновик. Попробуйте ещё раз.', error: true })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  // Открыть файл игры или черновика (.zip) либо пакет SIGame (.siq)
   async function openFile(file: File | undefined) {
     if (!file) return
     setMessage(null)
@@ -102,7 +144,13 @@ export default function LibraryApp() {
     const opening = `Открываю «${file.name}» (${formatSize(file.size)})…${big ? ' Файл большой — это может занять несколько минут.' : ''}`
     setBusy(opening)
     try {
-      const { game, notes } = await importGame(file, (done, total) => setBusy(`${opening} Файлы: ${done} из ${total}.`))
+      const opened = await importGame(file, (done, total) => setBusy(`${opening} Файлы: ${done} из ${total}.`))
+      if ('draft' in opened) {
+        setMessage({ text: `Черновик «${opened.draft.title.trim() || 'Игра без названия'}» добавлен.` })
+        reload()
+        return
+      }
+      const { game, notes } = opened
       const siq = file.name.toLowerCase().endsWith('.siq')
       setMessage({
         text: siq
@@ -167,7 +215,7 @@ export default function LibraryApp() {
         </div>
         <label className="flex cursor-pointer flex-col gap-2 rounded-2xl border border-line bg-cell p-6 hover:border-white focus-within:border-white">
           <span className="text-xl font-bold">Открыть файл игры</span>
-          <span className="text-sm text-muted">Файл .zip, который сохранили кнопкой «Отправить файлом», — со всеми картинками и музыкой. Или пакет SIGame (.siq).</span>
+          <span className="text-sm text-muted">Готовая игра или черновик (.zip), либо пакет SIGame (.siq).</span>
           <input
             type="file"
             accept=".zip,.siq,application/zip"
@@ -195,6 +243,41 @@ export default function LibraryApp() {
             </span>
           )}
         </p>
+      )}
+
+      {draftLoadError && (
+        <p role="alert" className="rounded-lg border border-white px-4 py-3 text-sm">
+          Не получилось загрузить все черновики. Попробуйте обновить страницу.
+        </p>
+      )}
+      {drafts.length > 0 && (
+        <section className="flex flex-col gap-3" aria-labelledby="drafts-title">
+          <h2 id="drafts-title" className="text-xs font-semibold tracking-widest text-muted">ЧЕРНОВИКИ · {drafts.length}</h2>
+          {drafts.map((draft) => {
+            const step = draftStep(draft)
+            return (
+              <article key={draft.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line px-4 py-3">
+                <div className="min-w-0">
+                  <h3 className="break-words text-lg font-semibold">{draft.title.trim() || 'Игра без названия'}</h3>
+                  <p className="text-sm text-muted">
+                    Шаг {step + 1} из {DRAFT_STEPS.length} — {DRAFT_STEPS[step]} · {draftDate.format(draft.updatedAt)}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <a href={draftHref(draft.id)} className="flex h-11 items-center rounded-lg bg-white px-4 font-semibold text-black hover:opacity-90">
+                    Продолжить черновик
+                  </a>
+                  <button type="button" disabled={!!busy} onClick={() => void sendDraft(draft)} className="h-11 rounded-lg border border-line px-4 hover:bg-cell disabled:opacity-40">
+                    Скачать черновик
+                  </button>
+                  <button type="button" disabled={!!busy} onClick={() => void removeDraft(draft)} className="h-11 rounded-lg px-4 text-muted hover:text-white disabled:opacity-40">
+                    Удалить
+                  </button>
+                </div>
+              </article>
+            )
+          })}
+        </section>
       )}
 
       <section className="flex flex-col gap-3">

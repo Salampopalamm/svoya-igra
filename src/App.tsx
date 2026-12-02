@@ -7,6 +7,7 @@ import LibraryApp from './screens/LibraryApp'
 import ScreenApp from './screens/ScreenApp'
 import { APP_KEY } from './site'
 import type { Game } from './types'
+import { draftHref } from './wizard'
 
 // Редактор, команды и мастер грузятся, только когда их открывают, — сайт открывается быстрее.
 // Пульт и зал — сразу: они нужны во время игры, когда интернет может пропасть.
@@ -42,7 +43,8 @@ function lazyScreen<P extends object>(load: () => Promise<{ default: ComponentTy
 //   #/edit/<id>     — редактор игры <id>
 //   #/teams/<id>    — команды игры <id>
 //   #/screen        — экран зала (открывается кнопкой на пульте)
-//   #/new           — мастер «Быстрая игра»
+//   #/new           — новый черновик мастера «Быстрая игра»
+//   #/draft/<id>    — черновик мастера
 export default function App() {
   const [hash, setHash] = useState(window.location.hash)
 
@@ -112,9 +114,18 @@ function Page({ hash }: { hash: string }) {
     )
   }
 
-  if (hash === '#/new') return <WizardApp />
+  if (hash === '#/new') return <NewDraftRoute />
+
+  const draft = /^#\/draft\/([^/]+)$/.exec(hash)
+  if (draft) return <WizardApp key={hash} draftId={decodeURIComponent(draft[1])} />
 
   return <LibraryApp />
+}
+
+function NewDraftRoute() {
+  const [id] = useState(() => crypto.randomUUID())
+  useEffect(() => { window.location.replace(draftHref(id)) }, [id])
+  return <Placeholder text="Открываю мастер…" />
 }
 
 // Загружает игру из хранилища и показывает для неё нужный экран

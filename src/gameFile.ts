@@ -7,6 +7,7 @@ import { allMediaIds } from './game'
 import { browserCanPlay, decodeName, replaceMedia, siqToGame, type SiqResult } from './siq'
 import { parseXml } from './xml'
 import type { Game, MediaRef, MediaType } from './types'
+import type { StoredDraft } from './wizard'
 
 // Файл игры (.zip): чтобы перенести игру на другой ноутбук или собрать её вне программы.
 // Внутри:
@@ -80,16 +81,21 @@ export function exportFileName(game: Game) {
 // Что получилось при открытии: новая игра и (у пакета SIGame) что пришлось заменить или пропустить
 export type Imported = { game: Game; notes: string[] }
 
-// Открыть файл игры: наш .zip или пакет SIGame (.siq). Игра и её файлы ложатся в хранилище браузера.
-// Игра всегда получает новый id — так повторное открытие того же файла не затрёт уже начатую копию.
+// Открыть игру, черновик (.zip) или пакет SIGame (.siq). Файлы ложатся в хранилище браузера.
+// Игра и черновик получают новый id — повторное открытие не затрёт уже начатую копию.
 // onProgress — сколько файлов пакета уже сохранено (их бывает много, это небыстро)
-export async function importGame(file: File, onProgress?: (done: number, total: number) => void): Promise<Imported> {
+export async function importGame(file: File, onProgress?: (done: number, total: number) => void): Promise<Imported | { draft: StoredDraft }> {
   const JSZip = await loadJSZip()
   let zip: JSZipType
   try {
     zip = await JSZip.loadAsync(file)
   } catch {
-    throw new Error(`«${file.name}» — не файл игры. Нужен .zip, который сохранила эта программа, или пакет SIGame (.siq).`)
+    throw new Error(`«${file.name}» не удалось открыть. Нужен ZIP-файл игры или черновика либо пакет SIGame (.siq).`)
+  }
+
+  if (!zip.file('game.json') && zip.file('draft.json')) {
+    const { importDraftArchive } = await import('./draftFile')
+    return { draft: await importDraftArchive(zip) }
   }
 
   // Пакет SIGame: внутри content.xml, а не наш game.json

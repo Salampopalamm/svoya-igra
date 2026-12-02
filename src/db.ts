@@ -1,19 +1,21 @@
 import { APP_KEY } from './site'
-import Dexie, { type EntityTable } from 'dexie'
+import Dexie, { liveQuery, type EntityTable } from 'dexie'
 import { demoGame } from './data/demoGame'
 import { demoMediaFiles } from './data/demoMedia'
 import { repairGame } from './repairGame'
 import { BIG_FILE, shrinkImage } from './shrinkImage'
-import { DRAFT_KEY } from './wizard'
+import { DRAFT_KEY, draftMedia, hasDraftChanges, parseDraft, type Draft, type StoredDraft } from './wizard'
 import type { Content, Game, MediaFile, MediaRef, MediaType, Question } from './types'
 
 // Хранилище в браузере (IndexedDB через библиотеку Dexie):
 //   games — игры (вопросы, команды, оформление); файлы в них — только ссылками MediaRef;
+//   drafts — незаконченные игры из мастера, со своими шагами и ссылками на файлы;
 //   media — сами файлы: картинки, музыка, видео.
 // Так замена картинки не трогает игру, а игра не раздувается от тяжёлых файлов.
 
 const db = new Dexie(APP_KEY) as Dexie & {
   games: EntityTable<Game, 'id'>
+  drafts: EntityTable<StoredDraft, 'id'>
   media: EntityTable<MediaFile, 'id'>
 }
 
@@ -37,6 +39,9 @@ db.version(2)
       })
     await tx.table('media').bulkPut(demoMediaFiles())
   })
+
+// Версия 3: несколько черновиков. Старый черновик читаем из localStorage при открытии «Моих игр».
+db.version(3).stores({ drafts: 'id, updatedAt' })
 
 // Старые игры: вопрос с полем prompt превращаем в вопрос с одним слайдом
 type LegacyQuestion = Question & { prompt?: Content }
@@ -91,6 +96,90 @@ export async function updateStoredGame(id: string, change: (g: Game) => Game) {
 
 export function deleteGame(id: string) {
   return db.games.delete(id)
+}
+
+// ---- Черновики мастера ----
+
+export async function migrateLegacyDraft() {
+  const raw = legacyDraft()
+  if (!raw) return
+  let draft: Draft | null
+  try {
+    draft = parseDraft(JSON.parse(raw))
+  } catch {
+    return
+  }
+  if (!draft) return
+  if (hasDraftChanges(draft)) {
+    const previous = draft
+    await db.transaction('rw', db.drafts, async () => {
+      const id = 'legacy'
+      if (legacyDraft() === raw && !(await db.drafts.get(id))) {
+        await db.drafts.add({ ...previous, id, updatedAt: Date.now() })
+      }
+    })
+  }
+  // Убираем старую запись только после того, как новый черновик записался.
+  if (legacyDraft() === raw) {
+    try {
+      localStorage.removeItem(DRAFT_KEY)
+    } catch {
+      // Копия уже в базе. Если браузер не удалил старую запись, повторный перенос её не заменит.
+    }
+  }
+}
+
+export function watchDrafts(listener: (drafts: StoredDraft[]) => void, onError: () => void) {
+  const subscription = liveQuery(() => db.drafts.orderBy('updatedAt').reverse().toArray()).subscribe({
+    next: listener,
+    error: onError,
+  })
+  return () => subscription.unsubscribe()
+}
+
+export function getDraft(id: string) {
+  return db.drafts.get(id)
+}
+
+export class DraftChangedError extends Error {}
+
+async function checkDraftVersion(id: string, savedAt: number | undefined) {
+  const current = await db.drafts.get(id)
+  if (current?.updatedAt !== savedAt) throw new DraftChangedError()
+}
+
+export function saveDraft(id: string, draft: Draft, savedAt: number | undefined) {
+  return db.transaction('rw', db.drafts, async () => {
+    await checkDraftVersion(id, savedAt)
+    const updatedAt = Math.max(Date.now(), (savedAt ?? 0) + 1)
+    await db.drafts.put({ ...draft, id, updatedAt })
+    return updatedAt
+  })
+}
+
+export async function deleteDraft(id: string) {
+  const draft = await db.transaction('rw', db.drafts, async () => {
+    const saved = await db.drafts.get(id)
+    await db.drafts.delete(id)
+    return saved
+  })
+  if (draft) await deleteUnusedMedia(draftMedia(draft).map(({ id }) => id)).catch(() => undefined)
+}
+
+export async function finishDraft(id: string, game: Game, savedAt: number | undefined) {
+  await db.transaction('rw', [db.games, db.drafts], async () => {
+    await checkDraftVersion(id, savedAt)
+    await db.games.add({ ...game, updatedAt: Date.now() })
+    await db.drafts.delete(id)
+  })
+  tellOtherWindows(game.id)
+}
+
+export function saveImportedDraft(draft: StoredDraft, files: MediaFile[]) {
+  return db.transaction('rw', [db.drafts, db.media], async () => {
+    await db.media.bulkAdd(files)
+    await db.drafts.add(draft)
+  })
 }
 
 // ---- Другие окна ----
@@ -159,23 +248,37 @@ export async function addMediaFile(original: File): Promise<MediaRef> {
   return ref
 }
 
-// Удалить файл из хранилища, если на него больше не ссылается ни одна игра
-export async function deleteMediaIfUnused(id: string) {
-  const games = await db.games.toArray()
-  if (!games.some((game) => JSON.stringify(game).includes(id))) await db.media.delete(id)
+// Повторно проверяем ссылки при удалении: список ненужных файлов мог устареть.
+export function deleteUnusedMedia(ids: string[]) {
+  return db.transaction('rw', [db.games, db.drafts, db.media], async () => {
+    const used = await usedMediaRefs()
+    if (used !== null) await db.media.bulkDelete(ids.filter((id) => !used.includes(id)))
+  })
 }
 
-// Ненужные файлы: на них не ссылается ни одна игра и ни черновик «Быстрой игры».
+export function deleteMediaIfUnused(id: string) {
+  return deleteUnusedMedia([id])
+}
+
+function legacyDraft() {
+  try {
+    return localStorage.getItem(DRAFT_KEY) ?? ''
+  } catch {
+    return null // браузер не дал проверить старое хранилище
+  }
+}
+
+async function usedMediaRefs() {
+  const [games, drafts] = await Promise.all([db.games.toArray(), db.drafts.toArray()])
+  const legacy = legacyDraft()
+  return legacy === null ? null : JSON.stringify(games) + JSON.stringify(drafts) + legacy
+}
+
+// Ненужные файлы: на них не ссылается ни одна игра и ни один черновик «Быстрой игры».
 // Так бывает, если черновик бросили или браузер закрыли посреди правки. Место они занимают зря.
 export async function findUnusedMedia(): Promise<{ ids: string[]; bytes: number }> {
-  const games = await db.games.toArray()
-  let draft = ''
-  try {
-    draft = localStorage.getItem(DRAFT_KEY) ?? ''
-  } catch {
-    // хранилище недоступно — черновика нет
-  }
-  const used = JSON.stringify(games) + draft
+  const used = await usedMediaRefs()
+  if (used === null) return { ids: [], bytes: 0 }
   const ids: string[] = []
   let bytes = 0
   await db.media.each((file) => {

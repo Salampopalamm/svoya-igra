@@ -1,28 +1,27 @@
-import { useEffect, useState } from 'react'
-import { addMediaFile, deleteMediaIfUnused, saveGame } from '../db'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { addMediaFile, deleteUnusedMedia, DraftChangedError, finishDraft, getDraft, saveDraft } from '../db'
 import { MAX_QUESTIONS, MAX_TEAMS } from '../game'
 import { canAddPicture, contentMedia, MAX_PICTURES } from '../pictures'
 import { plural } from '../plural'
 import ThemeEditor from '../components/ThemeEditor'
 import {
-  clearDraft,
+  DRAFT_STEPS,
+  draftMedia,
+  draftStep,
   draftTheme,
-  draftThemeMedia,
   emptyRow,
   gameFromDraft,
+  hasDraftChanges,
   isRowEmpty,
-  loadDraft,
   newDraft,
   parseTable,
   problemText,
   rowProblems,
-  saveDraft,
   templateCsv,
   type Draft,
   type Row,
+  type StoredDraft,
 } from '../wizard'
-
-const STEPS = ['Название и оформление', 'Вопросы', 'Команды'] as const
 
 const field =
   'h-11 min-w-0 rounded-lg border border-line bg-bg px-3 text-sm text-white placeholder:text-muted/60 focus:border-white focus:outline-none'
@@ -31,49 +30,142 @@ const bigButton = 'h-12 rounded-lg px-5'
 
 // Мастер «Быстрая игра» (#/new): название → вопросы таблицей (макет «Wizard») → команды.
 // Черновик сохраняется в браузере, пока игра не создана.
-export default function WizardApp() {
-  const [draft, setDraft] = useState<Draft>(() => loadDraft() ?? newDraft())
-  const [step, setStep] = useState(0)
-  const [creating, setCreating] = useState(false)
+export default function WizardApp({ draftId }: { draftId: string }) {
+  const [draft, setDraft] = useState<StoredDraft | null | undefined>(undefined)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let active = true
+    getDraft(draftId).then(
+      (saved) => { if (active) setDraft(saved ?? null) },
+      () => { if (active) setFailed(true) },
+    )
+    return () => { active = false }
+  }, [draftId])
 
-  useEffect(() => saveDraft(draft), [draft])
+  if (draft !== undefined) return <Wizard draftId={draftId} storedDraft={draft} />
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-bg text-white">
+      <p role={failed ? 'alert' : 'status'}>{failed ? 'Не удалось открыть черновик. Попробуйте обновить страницу.' : 'Открываю черновик…'}</p>
+      <a href="#/" className="text-muted hover:text-white">← Мои игры</a>
+    </div>
+  )
+}
+
+function Wizard({ draftId, storedDraft }: { draftId: string; storedDraft: StoredDraft | null }) {
+  const [draft, setDraft] = useState<Draft>(() => storedDraft ?? newDraft())
+  const [draftError, setDraftError] = useState<'storage' | 'changed' | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [action, setAction] = useState<'exit' | 'create' | 'download' | null>(null)
+  const [uploads, setUploads] = useState(0)
+  const [savedDraft, setSavedDraft] = useState(draft)
+  const lastSaved = useRef(draft)
+  const savedAt = useRef(storedDraft?.updatedAt)
+  const pending = useRef(Promise.resolve(true))
+  const busy = action !== null || uploads > 0
+  const step = draftStep(draft)
+
+  const persistDraft = useCallback((snapshot: Draft) => {
+    const write = pending.current.then(async () => {
+      if (snapshot === lastSaved.current) return true
+      try {
+        savedAt.current = await saveDraft(draftId, snapshot, savedAt.current)
+      } catch (error) {
+        setDraftError(error instanceof DraftChangedError ? 'changed' : 'storage')
+        return false
+      }
+      const currentIds = new Set(draftMedia(snapshot).map((m) => m.id))
+      // Старые файлы ещё нужны, пока браузер не записал новую версию черновика.
+      const removed = draftMedia(lastSaved.current).map((m) => m.id).filter((id) => !currentIds.has(id))
+      if (removed.length) void deleteUnusedMedia(removed).catch(() => undefined)
+      lastSaved.current = snapshot
+      setSavedDraft(snapshot)
+      setDraftError(null)
+      return true
+    })
+    pending.current = write
+    return write
+  }, [draftId])
+
+  useEffect(() => {
+    if (draft !== lastSaved.current) void persistDraft(draft)
+  }, [draft, persistDraft])
+
+  useEffect(() => {
+    if (draft === savedDraft && !busy) return
+    function warn(e: BeforeUnloadEvent) {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [draft, savedDraft, busy])
 
   const update = (patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch }))
+  const setStep = (next: number) => update({ step: next })
   const filledRows = draft.rows.filter((r) => !isRowEmpty(r))
 
-  // Создать игру из черновика и перейти на пульт или к участникам
-  async function create(next: 'play' | 'teams') {
-    setCreating(true)
-    const game = gameFromDraft(draft)
-    await saveGame(game)
-    clearDraft()
-    window.location.hash = `#/${next}/${encodeURIComponent(game.id)}`
+  function uploadChanged(active: boolean) {
+    setUploads((count) => count + (active ? 1 : -1))
+  }
+
+  async function saveAndExit() {
+    if (busy) return
+    setAction('exit')
+    if (await persistDraft(draft)) window.location.hash = '#/'
+    setAction(null)
+  }
+
+  async function create(next: 'play' | 'teams' | 'edit') {
+    setAction('create')
+    setActionError(null)
+    try {
+      await pending.current
+      const game = gameFromDraft(draft)
+      await finishDraft(draftId, game, savedAt.current)
+      window.location.replace(`#/${next}/${encodeURIComponent(game.id)}`)
+    } catch (error) {
+      if (error instanceof DraftChangedError) setDraftError('changed')
+      else setActionError('Не получилось создать игру. Попробуйте ещё раз.')
+    } finally {
+      setAction(null)
+    }
+  }
+
+  async function download() {
+    setAction('download')
+    setActionError(null)
+    try {
+      const { downloadDraft } = await import('../draftFile')
+      await downloadDraft(draft)
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Не получилось скачать черновик.')
+    } finally {
+      setAction(null)
+    }
   }
 
   function startOver() {
     if (!window.confirm('Начать с чистого листа? Всё, что вы ввели в мастере, пропадёт.')) return
-    for (const r of draft.rows) for (const m of contentMedia(r)) void deleteMediaIfUnused(m.id)
-    for (const m of draftThemeMedia(draft)) void deleteMediaIfUnused(m.id)
+    setActionError(null)
     setDraft(newDraft())
-    setStep(0)
   }
 
   return (
     <div className="flex min-h-screen flex-col gap-6 bg-bg px-12 py-8 text-white">
-      <header className="flex flex-wrap items-center justify-between gap-4">
+      <header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-4 bg-bg py-2">
         <div className="flex items-baseline gap-4">
-          <a href="#/" className="text-sm text-muted hover:text-white">
+          <button type="button" onClick={saveAndExit} disabled={busy} className="text-sm text-muted hover:text-white disabled:opacity-40">
             ← Мои игры
-          </a>
+          </button>
           <h1 className="font-display text-2xl">БЫСТРАЯ ИГРА</h1>
         </div>
         <ol className="flex flex-wrap gap-2 text-sm">
-          {STEPS.map((title, i) => (
+          {DRAFT_STEPS.map((title, i) => (
             <li key={title}>
               <button
                 type="button"
                 onClick={() => setStep(i)}
-                disabled={i > step}
+                disabled={busy || i > step}
                 aria-current={i === step ? 'step' : undefined}
                 className={`flex h-11 items-center gap-2 rounded-full px-4 ${i === step ? 'bg-white font-semibold text-black' : 'border border-line text-muted enabled:hover:text-white'}`}
               >
@@ -87,20 +179,50 @@ export default function WizardApp() {
             </li>
           ))}
         </ol>
+        <div className="flex flex-wrap items-center gap-3">
+          <span role="status" className="text-sm text-muted">
+            {uploads > 0 ? 'Добавляю файлы…' : action === 'create' ? 'Создаю игру…' : action === 'download' ? 'Собираю файл…' : draft !== savedDraft && !draftError ? 'Сохраняю черновик…' : draft === savedDraft && hasDraftChanges(draft) ? 'Черновик сохранён' : ''}
+          </span>
+          <button type="button" onClick={() => void download()} disabled={busy || !hasDraftChanges(draft)} className={ghostButton}>
+            Скачать черновик
+          </button>
+          <button type="button" onClick={saveAndExit} disabled={busy} className={ghostButton}>
+            Сохранить и выйти
+          </button>
+        </div>
       </header>
 
-      {step === 0 && <TitleStep draft={draft} update={update} />}
-      {step === 1 && <QuestionsStep draft={draft} setDraft={setDraft} />}
-      {step === 2 && <TeamsStep draft={draft} update={update} />}
+      {draftError === 'storage' && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-white px-4 py-3">
+          <p role="alert">Черновик не сохранился. Проверьте свободное место и разрешение браузера хранить данные сайта.</p>
+          <button type="button" className={ghostButton} onClick={() => void persistDraft(draft)} disabled={busy}>Попробовать снова</button>
+        </div>
+      )}
+      {draftError === 'changed' && (
+        <p role="alert" className="rounded-lg border border-white px-4 py-3">
+          Черновик изменился в другой вкладке. Скачайте текущую версию файлом, чтобы сохранить свои правки.
+        </p>
+      )}
+      {actionError && (
+        <p role="alert" className="rounded-lg border border-white px-4 py-3">
+          {actionError}
+        </p>
+      )}
+
+      <fieldset disabled={busy} className="contents">
+        {step === 0 && <TitleStep draft={draft} update={update} onUploadChange={uploadChanged} />}
+        {step === 1 && <QuestionsStep draft={draft} setDraft={setDraft} busy={busy} onUploadChange={uploadChanged} />}
+        {step === 2 && <TeamsStep draft={draft} update={update} />}
+      </fieldset>
 
       <footer className="mt-auto flex flex-wrap items-center justify-between gap-3">
         <div className="flex gap-2">
           {step > 0 && (
-            <button type="button" onClick={() => setStep(step - 1)} className={`${bigButton} border border-line hover:bg-cell`}>
+            <button type="button" onClick={() => setStep(step - 1)} disabled={busy} className={`${bigButton} border border-line hover:bg-cell disabled:opacity-40`}>
               ← Назад
             </button>
           )}
-          <button type="button" onClick={startOver} className={`${bigButton} text-sm text-muted hover:text-white`}>
+          <button type="button" onClick={startOver} disabled={busy} className={`${bigButton} text-sm text-muted hover:text-white disabled:opacity-40`}>
             Начать с чистого листа
           </button>
         </div>
@@ -112,7 +234,7 @@ export default function WizardApp() {
               <button
                 type="button"
                 onClick={() => setStep(1)}
-                disabled={!draft.title.trim()}
+                disabled={busy || !draft.title.trim()}
                 className={`${bigButton} bg-white font-bold text-black hover:opacity-90 disabled:opacity-40`}
               >
                 Далее: вопросы →
@@ -125,7 +247,7 @@ export default function WizardApp() {
               <button
                 type="button"
                 onClick={() => create('play')}
-                disabled={filledRows.length === 0 || creating}
+                disabled={busy || filledRows.length === 0}
                 className={`${bigButton} border border-white hover:bg-white hover:text-black disabled:opacity-40`}
               >
                 Пропустить команды и играть
@@ -133,7 +255,7 @@ export default function WizardApp() {
               <button
                 type="button"
                 onClick={() => setStep(2)}
-                disabled={filledRows.length === 0}
+                disabled={busy || filledRows.length === 0}
                 className={`${bigButton} bg-white font-bold text-black hover:opacity-90 disabled:opacity-40`}
               >
                 Далее: команды →
@@ -144,8 +266,16 @@ export default function WizardApp() {
             <>
               <button
                 type="button"
+                onClick={() => create('edit')}
+                disabled={busy}
+                className={`${bigButton} border border-white hover:bg-white hover:text-black disabled:opacity-40`}
+              >
+                Создать и открыть редактор
+              </button>
+              <button
+                type="button"
                 onClick={() => create('teams')}
-                disabled={creating}
+                disabled={busy}
                 className={`${bigButton} border border-white hover:bg-white hover:text-black disabled:opacity-40`}
               >
                 Создать и добавить участников
@@ -153,7 +283,7 @@ export default function WizardApp() {
               <button
                 type="button"
                 onClick={() => create('play')}
-                disabled={creating}
+                disabled={busy}
                 className={`${bigButton} bg-white font-bold text-black hover:opacity-90 disabled:opacity-40`}
               >
                 Создать и играть
@@ -168,7 +298,11 @@ export default function WizardApp() {
 
 // ---- Шаг 1: название и оформление ----
 
-function TitleStep({ draft, update }: { draft: Draft; update: (patch: Partial<Draft>) => void }) {
+function TitleStep({ draft, update, onUploadChange }: {
+  draft: Draft
+  update: (patch: Partial<Draft>) => void
+  onUploadChange: (active: boolean) => void
+}) {
   const theme = draftTheme(draft)
   return (
     <div className="flex flex-col gap-6">
@@ -200,7 +334,7 @@ function TitleStep({ draft, update }: { draft: Draft; update: (patch: Partial<Dr
       <ThemeEditor
         theme={theme}
         onChange={(patch) => update({ theme: { ...theme, ...patch } })}
-        onMediaRemoved={(id) => void deleteMediaIfUnused(id)}
+        onUploadChange={onUploadChange}
       />
     </div>
   )
@@ -210,21 +344,40 @@ function TitleStep({ draft, update }: { draft: Draft; update: (patch: Partial<Dr
 
 const mediaKinds = { image: 'фото', gif: 'GIF', video: 'видео', audio: 'аудио' }
 
-function QuestionsStep({ draft, setDraft }: { draft: Draft; setDraft: (f: (d: Draft) => Draft) => void }) {
+function QuestionsStep({ draft, setDraft, busy, onUploadChange }: {
+  draft: Draft
+  setDraft: (f: (d: Draft) => Draft) => void
+  busy: boolean
+  onUploadChange: (active: boolean) => void
+}) {
   const [error, setError] = useState<string | null>(null)
   const rows = draft.rows
   const problems = rowProblems(rows)
   const filled = rows.filter((r) => !isRowEmpty(r))
   const categories = new Set(filled.map((r) => r.category.trim() || 'Без категории'))
+  const [resumeRowId] = useState(draft.lastRowId)
+  const resumeRow = useRef<HTMLDivElement>(null)
 
-  const setRows = (f: (rows: Row[]) => Row[]) => setDraft((d) => ({ ...d, rows: f(d.rows) }))
+  useEffect(() => {
+    resumeRow.current?.scrollIntoView({ block: 'center' })
+  }, [])
+
+  const setRows = (f: (rows: Row[]) => Row[]) => setDraft((d) => {
+    const rows = f(d.rows)
+    return { ...d, rows, lastRowId: rows.find((row) => row.id === d.lastRowId)?.id }
+  })
   const changeRow = (id: string, patch: Partial<Row>) =>
-    setRows((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r)))
+    setDraft((d) => ({
+      ...d,
+      rows: d.rows.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+      lastRowId: id,
+    }))
 
   // Ctrl+V в любом месте страницы: если скопированы ячейки таблицы — заполняем таблицу.
   // Обычный текст в одно поле вставляется как обычно.
   useEffect(() => {
     function onPaste(e: ClipboardEvent) {
+      if (busy) return
       const text = e.clipboardData?.getData('text/plain') ?? ''
       if (!text.includes('\t') && !text.trim().includes('\n')) return
       const pasted = parseTable(text)
@@ -267,6 +420,7 @@ function QuestionsStep({ draft, setDraft }: { draft: Draft; setDraft: (f: (d: Dr
   async function attach(row: Row, files: File[]) {
     if (files.length === 0) return
     setError(null)
+    onUploadChange(true)
     try {
       let media = row.media
       let rest = files
@@ -285,20 +439,18 @@ function QuestionsStep({ draft, setDraft }: { draft: Draft; setDraft: (f: (d: Dr
       changeRow(row.id, { media, more: more.length > 0 ? more : undefined })
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Не получилось сохранить файл.')
+    } finally {
+      onUploadChange(false)
     }
   }
 
   // Убрать все файлы строки
   function detach(row: Row) {
-    const files = contentMedia(row)
-    if (files.length === 0) return
     changeRow(row.id, { media: undefined, more: undefined })
-    for (const m of files) void deleteMediaIfUnused(m.id)
   }
 
   function removeRow(row: Row) {
     setRows((rs) => rs.filter((r) => r.id !== row.id))
-    for (const m of contentMedia(row)) void deleteMediaIfUnused(m.id)
   }
 
   return (
@@ -369,7 +521,9 @@ function QuestionsStep({ draft, setDraft }: { draft: Draft; setDraft: (f: (d: Dr
           return (
             <div
               key={row.id}
-              className={`${newCategory ? 'border-t-2' : 'border-t'} border-line ${problem ? 'outline-2 -outline-offset-2 outline-white' : ''}`}
+              ref={row.id === resumeRowId ? resumeRow : undefined}
+              onFocusCapture={() => setDraft((d) => d.lastRowId === row.id ? d : { ...d, lastRowId: row.id })}
+              className={`${newCategory ? 'border-t-2' : 'border-t'} border-line ${problem || row.id === draft.lastRowId ? 'outline-2 -outline-offset-2 outline-white' : ''} ${row.id === draft.lastRowId ? 'bg-cell' : ''}`}
             >
               <div className="grid items-center gap-2 px-1.5 py-1.5" style={{ gridTemplateColumns: columns }}>
                 <input

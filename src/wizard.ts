@@ -1,6 +1,8 @@
 import { APP_KEY } from './site'
 import { demoGame } from './data/demoGame'
 import { MAX_QUESTIONS, MAX_TEAMS } from './game'
+import { contentMedia } from './pictures'
+import { mediaRef, repairTheme } from './repairGame'
 import type { Category, Content, Game, MediaRef, Question, Theme } from './types'
 
 // Мастер «Быстрая игра»: черновик, разбор таблицы из Excel и сборка игры из черновика.
@@ -21,7 +23,17 @@ export type Draft = {
   client: string
   rows: Row[]
   teamNames: string[]
+  step?: number // в старом черновике шаг не записывался
+  lastRowId?: string
   theme?: Theme // оформление зала; в черновиках, сохранённых до 17.11.2026, его нет
+}
+
+export type StoredDraft = Draft & { id: string; updatedAt: number }
+
+export const DRAFT_STEPS = ['Название и оформление', 'Вопросы', 'Команды'] as const
+
+export function draftStep(draft: Draft) {
+  return draft.step === 1 || draft.step === 2 ? draft.step : 0
 }
 
 // Оформление черновика (по умолчанию — строгое тёмное)
@@ -29,10 +41,34 @@ export function draftTheme(draft: Draft): Theme {
   return draft.theme ?? { ...demoGame.theme }
 }
 
-// Файлы оформления черновика (логотип, фон) — чтобы удалить их, если черновик выбросили
-export function draftThemeMedia(draft: Draft): MediaRef[] {
-  const { logo, background } = draftTheme(draft)
-  return [logo, background].filter((m): m is MediaRef => !!m)
+export function draftMedia(draft: Draft): MediaRef[] {
+  const { logo, background, sounds } = draftTheme(draft)
+  const themeFiles = [logo, background, sounds.correct, sounds.wrong].filter((m): m is MediaRef => !!m)
+  return [...draft.rows.flatMap(contentMedia), ...themeFiles]
+}
+
+// При открытии архива файлы получают свои номера, чтобы копия не меняла файлы других игр.
+export function remapDraftMedia(draft: Draft, ids: ReadonlyMap<string, string>): Draft {
+  const remap = (file: MediaRef) => ({ ...file, id: ids.get(file.id) ?? file.id })
+  const theme = draftTheme(draft)
+  return {
+    ...draft,
+    rows: draft.rows.map((row) => ({
+      ...row,
+      media: row.media && remap(row.media),
+      more: row.more?.map(remap),
+    })),
+    theme: {
+      ...theme,
+      logo: theme.logo && remap(theme.logo),
+      background: theme.background && remap(theme.background),
+      sounds: {
+        ...theme.sounds,
+        correct: theme.sounds.correct && remap(theme.sounds.correct),
+        wrong: theme.sounds.wrong && remap(theme.sounds.wrong),
+      },
+    },
+  }
 }
 
 const newId = () => crypto.randomUUID()
@@ -41,18 +77,33 @@ export function emptyRow(category = '', value = ''): Row {
   return { id: newId(), category, value, question: '', answer: '' }
 }
 
+const DEFAULT_CATEGORY = 'Категория 1'
+const DEFAULT_TEAM_NAMES = ['Команда 1', 'Команда 2', 'Команда 3', 'Команда 4']
+const defaultValue = (index: number) => String((index + 1) * 100)
+
 // Новый черновик: одна категория на 10 пустых вопросов (100…1000) и 4 команды
 export function newDraft(): Draft {
   return {
     title: '',
     client: '',
-    rows: Array.from({ length: 10 }, (_, i) => emptyRow('Категория 1', String((i + 1) * 100))),
-    teamNames: ['Команда 1', 'Команда 2', 'Команда 3', 'Команда 4'],
+    rows: Array.from({ length: MAX_QUESTIONS }, (_, i) => emptyRow(DEFAULT_CATEGORY, defaultValue(i))),
+    teamNames: [...DEFAULT_TEAM_NAMES],
+    step: 0,
     theme: { ...demoGame.theme },
   }
 }
 
 export const isRowEmpty = (r: Row) => !r.question.trim() && !r.answer.trim() && !r.media
+
+// Пустой мастер не занимает карточку в «Моих играх».
+export function hasDraftChanges(draft: Draft) {
+  return draftStep(draft) > 0
+    || !!(draft.title.trim() || draft.client.trim())
+    || draft.rows.length !== MAX_QUESTIONS
+    || draft.rows.some((r, i) => !isRowEmpty(r) || !!r.more?.length || r.category !== DEFAULT_CATEGORY || r.value !== defaultValue(i))
+    || JSON.stringify(draft.teamNames) !== JSON.stringify(DEFAULT_TEAM_NAMES)
+    || JSON.stringify(draftTheme(draft)) !== JSON.stringify(demoGame.theme)
+}
 
 // ---- Проверка: что подсветить в таблице ----
 
@@ -198,31 +249,40 @@ export function gameFromDraft(draft: Draft): Game {
   }
 }
 
-// ---- Черновик в браузере: чтобы случайная перезагрузка не стёрла набранное ----
+// ---- Чтение черновика из файла или старого хранилища ----
 
 export const DRAFT_KEY = `${APP_KEY}:wizard`
 
-export function loadDraft(): Draft | null {
-  try {
-    const raw = localStorage.getItem(DRAFT_KEY)
-    return raw ? (JSON.parse(raw) as Draft) : null
-  } catch {
-    return null
-  }
+export function draftHref(id: string) {
+  return `#/draft/${encodeURIComponent(id)}`
 }
 
-export function saveDraft(draft: Draft) {
-  try {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
-  } catch {
-    // хранилище недоступно — мастер работает и без черновика
-  }
+function isDraftRow(value: unknown): value is Row {
+  if (!value || typeof value !== 'object') return false
+  const row = value as Partial<Row>
+  return [row.id, row.category, row.value, row.question, row.answer].every((field) => typeof field === 'string')
 }
 
-export function clearDraft() {
-  try {
-    localStorage.removeItem(DRAFT_KEY)
-  } catch {
-    // ничего страшного
+export function parseDraft(value: unknown): Draft | null {
+  if (!value || typeof value !== 'object') return null
+  const draft = value as Partial<Draft>
+  if (typeof draft.title !== 'string' || typeof draft.client !== 'string'
+    || !Array.isArray(draft.rows) || !draft.rows.every(isDraftRow)
+    || !Array.isArray(draft.teamNames) || !draft.teamNames.every((name) => typeof name === 'string')) return null
+
+  const rows = draft.rows.map(({ id, category, value, question, answer, media, more }) => ({
+    id, category, value, question, answer,
+    media: mediaRef(media),
+    more: Array.isArray(more) ? more.map(mediaRef).filter((file): file is MediaRef => !!file) : undefined,
+  }))
+  const parsed: Draft = {
+    title: draft.title,
+    client: draft.client,
+    rows,
+    teamNames: draft.teamNames,
+    step: draft.step === 1 || draft.step === 2 ? draft.step : 0,
+    lastRowId: rows.find(({ id }) => id === draft.lastRowId)?.id,
+    theme: draft.theme === undefined ? undefined : repairTheme(draft.theme),
   }
+  return parsed
 }

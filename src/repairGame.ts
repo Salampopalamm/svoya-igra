@@ -28,7 +28,7 @@ const oneOf = <T extends string>(v: unknown, allowed: readonly T[], fallback: T)
 
 const MEDIA_TYPES = ['image', 'gif', 'video', 'audio'] as const
 
-function mediaRef(v: unknown): MediaRef | undefined {
+export function mediaRef(v: unknown): MediaRef | undefined {
   if (!isObject(v) || typeof v.id !== 'string' || !v.id) return undefined
   const ref: MediaRef = { id: v.id, type: oneOf(v.type, MEDIA_TYPES, 'image'), name: text(v.name, 'файл') }
   // Фрагмент — только у музыки и видео
@@ -183,7 +183,7 @@ function rule(v: Raw): Rule | null {
   }
 }
 
-function theme(v: unknown): Theme {
+export function repairTheme(v: unknown): Theme {
   const t = isObject(v) ? v : {}
   const sounds = isObject(t.sounds) ? t.sounds : {}
   const result: Theme = {
@@ -222,7 +222,7 @@ export function repairGame(v: unknown): Game | null {
     title: text(v.title, 'Игра из файла') || 'Игра из файла',
     client: text(v.client),
     ...(maybeText(v.date) ? { date: maybeText(v.date) } : {}),
-    theme: theme(v.theme),
+    theme: repairTheme(v.theme),
     // Игрок в несуществующей команде — просто без команды
     players: list(v.players)
       .filter(isObject)
