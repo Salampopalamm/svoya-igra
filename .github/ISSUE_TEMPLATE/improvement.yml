@@ -1,0 +1,27 @@
+name: "🛠 Доработка"
+description: Предложить изменение того, что уже есть в игре
+title: "[Доработка] "
+labels: ["доработка", "от тестировщика"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Версия
+      placeholder: 27.11 · 96da391
+  - type: input
+    id: context
+    attributes:
+      label: Экран и выбранный элемент
+      description: Заполняется с тестового сайта. Можно уточнить.
+  - type: textarea
+    id: change
+    attributes:
+      label: Что ты пытался сделать и что оказалось неудобным?
+      placeholder: Хотел поставить таймер на паузу, но долго искал кнопку.
+      description: Можно приложить скриншот или видео.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Как было бы удобнее? (по желанию)
