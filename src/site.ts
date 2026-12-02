@@ -28,7 +28,7 @@ export function feedbackScreen(hash: string): string {
   if (hash.startsWith('#/play/')) return 'Пульт ведущего'
   if (hash.startsWith('#/edit/')) return 'Редактор игры'
   if (hash.startsWith('#/teams/')) return 'Команды и игроки'
-  if (hash === '#/new') return 'Быстрая игра'
+  if (hash === '#/new' || hash.startsWith('#/draft/')) return 'Создать игру'
   if (hash === '#/screen') return 'Экран зала'
   return 'Мои игры'
 }

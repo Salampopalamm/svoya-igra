@@ -28,7 +28,7 @@ const field =
 const ghostButton = 'h-11 rounded-lg border border-line px-4 text-sm hover:bg-cell disabled:opacity-40'
 const bigButton = 'h-12 rounded-lg px-5'
 
-// Мастер «Быстрая игра» (#/new): название → вопросы таблицей (макет «Wizard») → команды.
+// Мастер «Создать игру» (#/new): название → вопросы таблицей (макет «Wizard») → команды.
 // Черновик сохраняется в браузере, пока игра не создана.
 export default function WizardApp({ draftId }: { draftId: string }) {
   const [draft, setDraft] = useState<StoredDraft | null | undefined>(undefined)
@@ -157,7 +157,7 @@ function Wizard({ draftId, storedDraft }: { draftId: string; storedDraft: Stored
           <button type="button" onClick={saveAndExit} disabled={busy} className="text-sm text-muted hover:text-white disabled:opacity-40">
             ← Мои игры
           </button>
-          <h1 className="font-display text-2xl">БЫСТРАЯ ИГРА</h1>
+          <h1 className="font-display text-2xl">Создать игру</h1>
         </div>
         <ol className="flex flex-wrap gap-2 text-sm">
           {DRAFT_STEPS.map((title, i) => (

@@ -43,7 +43,7 @@ function lazyScreen<P extends object>(load: () => Promise<{ default: ComponentTy
 //   #/edit/<id>     — редактор игры <id>
 //   #/teams/<id>    — команды игры <id>
 //   #/screen        — экран зала (открывается кнопкой на пульте)
-//   #/new           — новый черновик мастера «Быстрая игра»
+//   #/new           — новый черновик мастера «Создать игру»
 //   #/draft/<id>    — черновик мастера
 export default function App() {
   const [hash, setHash] = useState(window.location.hash)

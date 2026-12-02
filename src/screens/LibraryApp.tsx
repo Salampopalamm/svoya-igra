@@ -204,7 +204,7 @@ export default function LibraryApp() {
 
       <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))' }}>
         <a href="#/new" className="flex flex-col gap-2 rounded-2xl bg-white p-6 text-black hover:opacity-90">
-          <span className="text-xl font-bold">Быстрая игра</span>
+          <span className="text-xl font-bold">Создать игру</span>
           <span className="text-sm text-neutral-700">
             3 шага: название, вопросы, команды. Около 5 минут, если вопросы уже есть в таблице.
           </span>

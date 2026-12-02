@@ -37,7 +37,7 @@ import { describeRule, readyRules } from '../rules'
 import { BranchBody, BranchControls } from '../components/BranchHost'
 import type { Game, PlaceTarget, Placement, Question, Rule, Theme } from '../types'
 import { clampSize, FONTS, hallSizes, TONES } from '../theme'
-import { usePinnedControls, type ControlId } from '../hostControls'
+import { quickHostControls, usePinnedControls, type ControlId } from '../hostControls'
 import { hostKey, typingInField } from '../hostKeys'
 import { usePreload } from '../preload'
 import { isForAll } from '../special'
@@ -115,6 +115,7 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
   const [hallStatus, setHallStatus] = useState<HallStatus | null>(null) // null — зал ещё не отзывался
   const [hallMedia, setHallMedia] = useState<{ done: number; total: number } | null>(null) // файлы, загруженные в зале
   const [settingsOpen, setSettingsOpen] = useState(false) // открыта панель настроек (⚙)
+  const settingsButton = useRef<HTMLButtonElement>(null)
   const [howToOpen, setHowToOpen] = useState(false) // открыта памятка «Как провести игру»
   const [logOpen, setLogOpen] = useState(false) // открыт журнал партии
   const { pinned, toggle: togglePin } = usePinnedControls() // кнопки на панели ведущего
@@ -586,6 +587,11 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
     hallActionRef.current = handleHallAction
   })
 
+  function closeSettings() {
+    setSettingsOpen(false)
+    settingsButton.current?.focus()
+  }
+
   // Горячие клавиши
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -594,6 +600,8 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
         e.preventDefault()
         return
       }
+      // В поле поиска и на кнопках открытой панели работают её собственные клавиши.
+      if (e.target instanceof Element && e.target.closest('[data-host-settings]')) return
       if (typingInField(e.target)) return
       const command = hostKey(e, { questionOpen: !!current, isFinal }) // какая клавиша что значит — hostKeys.ts
       if (!command) return
@@ -608,7 +616,7 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
         case 'escape':
           if (howToOpen) setHowToOpen(false)
           else if (logOpen) setLogOpen(false)
-          else if (settingsOpen) setSettingsOpen(false)
+          else if (settingsOpen) closeSettings()
           else if (preview) setPreview(null)
           else if (current && !isFinal) closeQuestion() // вопрос финала закрывается только итогами
           return
@@ -886,6 +894,7 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
           ))}
           <button
             type="button"
+            ref={settingsButton}
             onClick={() => setSettingsOpen(true)}
             aria-label="Настройки пульта"
             aria-expanded={settingsOpen}
@@ -901,8 +910,9 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
         <HostSettings
           render={renderControl}
           pinned={pinned}
+          quick={quickHostControls(live)}
           onTogglePin={togglePin}
-          onClose={() => setSettingsOpen(false)}
+          onClose={closeSettings}
         />
       )}
 

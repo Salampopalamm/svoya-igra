@@ -274,7 +274,7 @@ async function usedMediaRefs() {
   return legacy === null ? null : JSON.stringify(games) + JSON.stringify(drafts) + legacy
 }
 
-// Ненужные файлы: на них не ссылается ни одна игра и ни один черновик «Быстрой игры».
+// Ненужные файлы: на них не ссылается ни одна игра и ни один черновик мастера.
 // Так бывает, если черновик бросили или браузер закрыли посреди правки. Место они занимают зря.
 export async function findUnusedMedia(): Promise<{ ids: string[]; bytes: number }> {
   const used = await usedMediaRefs()

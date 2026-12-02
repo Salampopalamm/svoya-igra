@@ -5,7 +5,7 @@ import { contentMedia } from './pictures'
 import { mediaRef, repairTheme } from './repairGame'
 import type { Category, Content, Game, MediaRef, Question, Theme } from './types'
 
-// Мастер «Быстрая игра»: черновик, разбор таблицы из Excel и сборка игры из черновика.
+// Мастер «Создать игру»: черновик, разбор таблицы из Excel и сборка игры из черновика.
 
 // Одна строка таблицы вопросов — как в Excel: категория, стоимость, вопрос, ответ, файл
 export type Row = {
