@@ -1,5 +1,5 @@
-name: "💡 Впечатление или идея"
-description: Как ощущается механика, что неудобно, что добавить
+name: "💡 Идея на будущее"
+description: Предложить новую возможность для игры
 title: "[Идея] "
 labels: ["идея", "от тестировщика"]
 body:
@@ -9,16 +9,18 @@ body:
       label: Версия
       placeholder: 27.11 · 96da391
   - type: input
-    id: feature
+    id: context
     attributes:
-      label: О какой механике
-      placeholder: Кот в мешке, таймер, распределение по командам…
-    validations:
-      required: true
+      label: Экран и выбранный элемент
+      description: Заполняется с тестового сайта. Можно уточнить или оставить пустым.
   - type: textarea
     id: feedback
     attributes:
-      label: Что понравилось, что неудобно, что бы ты поменял
-      description: Можно перетащить скриншот или видео
+      label: Какую возможность добавить?
+      placeholder: Например, раунд, где все команды отвечают письменно.
     validations:
       required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Как вы использовали бы её в игре? (по желанию)

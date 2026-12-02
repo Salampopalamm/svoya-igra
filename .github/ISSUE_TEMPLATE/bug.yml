@@ -3,61 +3,45 @@ description: Игра ведёт себя не так, как должна
 title: "[Баг] "
 labels: ["баг", "от тестировщика"]
 body:
-  - type: markdown
+  - type: textarea
+    id: actual
     attributes:
-      value: |
-        Спасибо, что проверяешь! Пиши как удобно, главное — чтобы можно было повторить.
+      label: Что произошло?
+      placeholder: После перехвата начислили 300, хотя в правилах стоит половина цены.
+      description: Если проблема видна на экране, сюда можно перетащить снимок.
+    validations:
+      required: true
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Удалось ли продолжить игру?
+      options:
+        - Нет, игра остановилась
+        - Да, нашёл обходной путь
+        - Да, играть можно
+    validations:
+      required: true
   - type: input
     id: version
     attributes:
       label: Версия
       description: Подставится сам, если открыл анкету кнопкой на тестовом сайте. Иначе — перепиши из красной метки DEV в левом нижнем углу
       placeholder: 27.11 · 96da391
-    validations:
-      required: true
-  - type: dropdown
-    id: where
+  - type: input
+    id: context
     attributes:
-      label: Где случилось
-      options:
-        - Пульт ведущего
-        - Экран зала
-        - Редактор игры
-        - Команды и игроки
-        - Другое / не знаю
-    validations:
-      required: true
+      label: Экран и выбранный элемент
+      description: Заполняется с тестового сайта. Можно уточнить.
   - type: textarea
     id: steps
     attributes:
-      label: Что делал
-      description: По шагам, как можно точнее
-      placeholder: |
-        1. Открыл игру «Тест: кот в мешке»
-        2. Нажал на ячейку 300
-        3. Передал вопрос команде 2
-    validations:
-      required: true
+      label: После какого действия? (по желанию)
   - type: textarea
     id: expected
     attributes:
-      label: Что ожидал увидеть
-    validations:
-      required: true
+      label: Как должно было быть? (по желанию)
   - type: textarea
-    id: actual
+    id: trace
     attributes:
-      label: Что получилось на самом деле
-      description: Сюда можно перетащить скриншот или видео, либо вставить ссылку на запись из Jam
-    validations:
-      required: true
-  - type: dropdown
-    id: severity
-    attributes:
-      label: Насколько мешает
-      options:
-        - Игру нельзя продолжить
-        - Мешает, но можно обойти
-        - Мелочь / косметика
-    validations:
-      required: true
+      label: Журнал момента
+      description: Подставляется из черновика. Если журнал длинный, приложите скачанный файл.
