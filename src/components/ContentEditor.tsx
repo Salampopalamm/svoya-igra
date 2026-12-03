@@ -2,7 +2,17 @@ import { useState, type ReactNode } from 'react'
 import { addMediaFile, MAX_FILE_MB } from '../db'
 import { canAddPicture, columnsOf, contentMedia, layoutName, layoutOf, layoutsFor, MAX_PICTURES, withoutPicture } from '../pictures'
 import type { Content, MediaRef, PictureLayout } from '../types'
+import ClipEditor from './ClipEditor'
 import { ContentMedia, MediaView } from './MediaView'
+
+// Тянут что-то с этой же страницы (картинку, текст) — это не новый файл, такое отпускание не принимаем.
+// Файл из папки или с рабочего стола события dragstart на странице не вызывает.
+let draggingFromPage = false
+if (typeof document !== 'undefined') {
+  document.addEventListener('dragstart', () => (draggingFromPage = true))
+  document.addEventListener('dragend', () => (draggingFromPage = false))
+  document.addEventListener('drop', () => setTimeout(() => (draggingFromPage = false)))
+}
 
 // Маленькая схема шаблона на кнопке: квадратики, как встанут картинки
 function LayoutIcon({ layout, count }: { layout: PictureLayout; count: number }) {
@@ -53,13 +63,15 @@ export function SmallButton({ onClick, disabled, label, children }: {
 }
 
 // Текст + файл: один слайд или ответ. Файл можно выбрать кнопкой или перетащить мышкой.
-export function ContentEditor({ content, textLabel, placeholder, warning, onChange, onMediaRemoved }: {
+export function ContentEditor({ content, textLabel, placeholder, warning, onChange, onMediaRemoved, onArrange, imagesOnly }: {
   content: Content
   textLabel: string
   placeholder: string
   warning?: string // недочёт: показывается вместо подсказки, заметнее
   onChange: (change: (c: Content) => Content) => void
   onMediaRemoved: (mediaId: string) => void
+  onArrange?: () => void // открыть предпросмотр и расставить текст и картинки самому
+  imagesOnly?: boolean // только картинки (подсказка): музыку и видео не берём
 }) {
   const [busy, setBusy] = useState(false) // файл сейчас сохраняется
   const [error, setError] = useState<string | null>(null)
@@ -75,6 +87,7 @@ export function ContentEditor({ content, textLabel, placeholder, warning, onChan
     setBusy(true)
     try {
       const [first, ...rest] = files
+      if (imagesOnly && !first.type.startsWith('image/')) throw new Error('Сюда можно только картинку — музыку и видео ставьте в слайды вопроса.')
       if (content.more?.length && !first.type.startsWith('image/')) {
         throw new Error('На слайде несколько картинок — заменить первую можно только картинкой.')
       }
@@ -146,6 +159,7 @@ export function ContentEditor({ content, textLabel, placeholder, warning, onChan
   return (
     <div
       onDragOver={(e) => {
+        if (draggingFromPage) return // не подсвечиваем и не принимаем то, что тянут с этой же страницы
         e.preventDefault()
         setDragOver(true)
       }}
@@ -153,6 +167,7 @@ export function ContentEditor({ content, textLabel, placeholder, warning, onChan
       onDrop={(e) => {
         e.preventDefault()
         setDragOver(false)
+        if (draggingFromPage) return // картинку слайда просто подвинули мышью — копию не добавляем
         drop([...e.dataTransfer.files])
       }}
       className={`flex flex-col gap-3 rounded-lg ${dragOver ? 'outline-2 outline-offset-4 outline-white outline-dashed' : ''}`}
@@ -166,7 +181,11 @@ export function ContentEditor({ content, textLabel, placeholder, warning, onChan
         className={`w-full rounded-lg border bg-bg px-3 py-2 text-lg text-white focus:border-white focus:outline-none ${warning ? 'border-white placeholder:font-semibold placeholder:text-white' : 'border-line placeholder:text-muted/60'}`}
       />
 
-      {media && pictures.length === 1 && (
+      {media && pictures.length === 1 && (media.type === 'audio' || media.type === 'video') && (
+        // Музыка и видео: плеер и «играть фрагмент с … до …»
+        <ClipEditor media={media} onChange={(next) => onChange((c) => ({ ...c, media: next }))} />
+      )}
+      {media && pictures.length === 1 && media.type !== 'audio' && media.type !== 'video' && (
         <div className="flex flex-col gap-2">
           <MediaView media={media} mode="editor" className="max-h-64 self-start" />
           <span className="text-sm text-muted">{media.name}</span>
@@ -216,10 +235,10 @@ export function ContentEditor({ content, textLabel, placeholder, warning, onChan
 
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex h-11 cursor-pointer items-center rounded-lg border border-line px-4 text-sm hover:bg-cell focus-within:border-white">
-          {busy ? 'Сохраняю файл…' : media ? (pictures.length > 1 ? 'Заменить первую' : 'Заменить файл') : '+ Картинка, музыка или видео'}
+          {busy ? 'Сохраняю файл…' : media ? (pictures.length > 1 ? 'Заменить первую' : 'Заменить файл') : imagesOnly ? '+ Картинка' : '+ Картинка, музыка или видео'}
           <input
             type="file"
-            accept="image/*,audio/*,video/*"
+            accept={imagesOnly ? 'image/*' : 'image/*,audio/*,video/*'}
             multiple={!content.more?.length}
             disabled={busy}
             className="sr-only"
@@ -248,6 +267,25 @@ export function ContentEditor({ content, textLabel, placeholder, warning, onChan
         {media && pictures.length === 1 && (
           <button type="button" onClick={detach} className="h-11 rounded-lg border border-line px-4 text-sm hover:bg-cell">
             Убрать файл
+          </button>
+        )}
+        {onArrange && (content.text || media) && (
+          <button type="button" onClick={onArrange} className="h-11 rounded-lg border border-line px-4 text-sm hover:bg-cell">
+            {content.place ? 'Расстановка: своя · изменить' : 'Расставить самому…'}
+          </button>
+        )}
+        {content.place && (
+          <button
+            type="button"
+            onClick={() => onChange((c) => {
+              const next = { ...c }
+              delete next.place
+              return next
+            })}
+            title="Убрать свою расстановку — слайд разложится сам"
+            className="h-11 rounded-lg border border-line px-4 text-sm hover:bg-cell"
+          >
+            Вернуть авто
           </button>
         )}
         {!media && <span className="text-sm text-muted">или перетащите файл сюда · до {MAX_FILE_MB} МБ</span>}

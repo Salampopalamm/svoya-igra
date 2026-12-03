@@ -8,14 +8,15 @@ import SizeSliders from './SizeSliders'
 type Props = {
   theme: Theme
   onChange: (patch: Partial<Theme>) => void
-  onMediaRemoved: (mediaId: string) => void // картинку убрали — её можно удалить из хранилища
+  onMediaRemoved?: (mediaId: string) => void // картинку убрали — её можно удалить из хранилища
+  onUploadChange?: (active: boolean) => void
 }
 
 const ghostButton = 'h-11 rounded-lg border border-line px-4 text-sm hover:bg-cell'
 
 // Оформление экрана зала: фон, шрифт, фирменный цвет, логотип, фоновая картинка, «обесцветить медиа».
 // Фон, шрифт и «обесцветить» ведущий может переключать и на пульте во время игры.
-export default function ThemeEditor({ theme, onChange, onMediaRemoved }: Props) {
+export default function ThemeEditor({ theme, onChange, onMediaRemoved, onUploadChange }: Props) {
   return (
     <section className="flex flex-col gap-5 rounded-xl border border-line p-4">
       <h2 className="text-sm font-semibold tracking-widest text-muted">ОФОРМЛЕНИЕ ЭКРАНА ЗАЛА</h2>
@@ -96,8 +97,9 @@ export default function ThemeEditor({ theme, onChange, onMediaRemoved }: Props) 
         <ImagePicker
           image={theme.logo}
           label="логотип"
+          onUploadChange={onUploadChange}
           onPick={(logo) => {
-            if (theme.logo) onMediaRemoved(theme.logo.id)
+            if (theme.logo) onMediaRemoved?.(theme.logo.id)
             onChange({ logo })
           }}
         />
@@ -108,8 +110,9 @@ export default function ThemeEditor({ theme, onChange, onMediaRemoved }: Props) 
         <ImagePicker
           image={theme.background}
           label="фон"
+          onUploadChange={onUploadChange}
           onPick={(background) => {
-            if (theme.background) onMediaRemoved(theme.background.id)
+            if (theme.background) onMediaRemoved?.(theme.background.id)
             onChange({ background })
           }}
         />
@@ -129,7 +132,7 @@ export default function ThemeEditor({ theme, onChange, onMediaRemoved }: Props) 
       </Row>
 
       <Row title="Размеры в зале">
-        <SizeSliders theme={theme} onChange={(sizes) => onChange({ sizes })} />
+        <SizeSliders theme={theme} onChange={onChange} />
       </Row>
       <p className="-mt-3 text-sm text-muted">
         Подгоните под проектор: крупнее табло, плашки команд, фото игроков или картинки вопросов. Во время игры то же
@@ -149,10 +152,11 @@ function Row({ title, children }: { title: string; children: ReactNode }) {
 }
 
 // Картинка (логотип или фон): показать, загрузить, заменить, убрать
-function ImagePicker({ image, label, onPick }: {
+function ImagePicker({ image, label, onPick, onUploadChange }: {
   image?: MediaRef
   label: string
   onPick: (image: MediaRef | undefined) => void
+  onUploadChange?: (active: boolean) => void
 }) {
   const file = useMediaUrl(image)
   const [busy, setBusy] = useState(false)
@@ -162,6 +166,7 @@ function ImagePicker({ image, label, onPick }: {
     if (!picked) return
     setError(null)
     setBusy(true)
+    onUploadChange?.(true)
     try {
       const ref = await addMediaFile(picked)
       if (ref.type !== 'image' && ref.type !== 'gif') {
@@ -173,6 +178,7 @@ function ImagePicker({ image, label, onPick }: {
       setError(e instanceof Error ? e.message : 'Не получилось сохранить картинку.')
     } finally {
       setBusy(false)
+      onUploadChange?.(false)
     }
   }
 

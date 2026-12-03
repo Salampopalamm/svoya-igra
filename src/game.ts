@@ -17,12 +17,24 @@ export const MAX_QUESTIONS = 10 // больше 10 номиналов в стр�
 export const GRID_SIZES = [5, 8, 10] // готовые сетки
 export const DEFAULT_GRID = 10
 
-// Номиналы сетки: 100, 200, … size × 100
-const gridValues = (size: number) => Array.from({ length: size }, (_, i) => (i + 1) * 100)
+// Номиналы сетки: 100, 200, … size × 100 (step — шаг цен раунда: у второго раунда 200, 400, …)
+const gridValues = (size: number, step = 100) => Array.from({ length: size }, (_, i) => (i + 1) * step)
 
 // Новая категория с пустыми вопросами; по умолчанию 10 вопросов: 100…1000
-export function newCategory(size = DEFAULT_GRID): Category {
-  return { id: newId(), title: 'Новая категория', questions: gridValues(size).map(newQuestion) }
+export function newCategory(size = DEFAULT_GRID, step = 100): Category {
+  return { id: newId(), title: 'Новая категория', questions: gridValues(size, step).map(newQuestion) }
+}
+
+// Шаг цен раунда: самая маленькая цена (100 — у раунда 100…1000, 200 — у 200…2000); пусто — 100
+export function roundStep(round: Round): number {
+  const values = round.categories.flatMap((c) => c.questions.map((q) => q.value)).filter((v) => v > 0)
+  return values.length ? Math.min(...values) : 100
+}
+
+// Шаг цен нового обычного раунда: как на ТВ — второй раунд вдвое дороже первого, третий — втрое
+export function newRoundStep(game: Game): number {
+  const standard = game.rounds.filter((r) => r.kind !== 'final')
+  return (standard[0] ? roundStep(standard[0]) : 100) * (standard.length + 1)
 }
 
 // Сколько вопросов давать новой категории: как в самой длинной строке раунда, а в пустом раунде — 10
@@ -35,14 +47,14 @@ export function gridSizeOf(round: Round): number {
 // Не хватает — добавляем пустые вопросы с недостающими номиналами (100…size × 100).
 // Лишние — убираем сначала пустые, потом заполненные, начиная с самых дорогих.
 // Возвращает новую категорию и список убранных вопросов (чтобы предупредить и удалить их файлы).
-export function resizeCategory(category: Category, size: number): { category: Category; removed: Question[] } {
+export function resizeCategory(category: Category, size: number, step = 100): { category: Category; removed: Question[] } {
   let questions = sortByValue(category.questions)
 
   if (questions.length < size) {
     const taken = new Set(questions.map((q) => q.value))
-    const free = gridValues(MAX_QUESTIONS).filter((v) => !taken.has(v))
+    const free = gridValues(MAX_QUESTIONS, step).filter((v) => !taken.has(v))
     let next = Math.max(0, ...questions.map((q) => q.value)) // на случай нестандартных номиналов
-    while (free.length < size - questions.length) free.push((next += 100))
+    while (free.length < size - questions.length) free.push((next += step))
     questions = sortByValue([...questions, ...free.slice(0, size - questions.length).map(newQuestion)])
   }
 
@@ -58,7 +70,8 @@ export function resizeCategory(category: Category, size: number): { category: Ca
 
 // Привести все категории раунда к одной сетке
 export function resizeRound(round: Round, size: number): { round: Round; removed: Question[] } {
-  const results = round.categories.map((c) => resizeCategory(c, size))
+  const step = roundStep(round)
+  const results = round.categories.map((c) => resizeCategory(c, size, step))
   return {
     round: { ...round, categories: results.map((r) => r.category) },
     removed: results.flatMap((r) => r.removed),
@@ -79,7 +92,7 @@ export function addRound(game: Game): { game: Game; round: Round } {
     id: newId(),
     title: `Раунд ${game.rounds.length + 1}`,
     kind: 'standard',
-    categories: [newCategory(last ? gridSizeOf(last) : DEFAULT_GRID)],
+    categories: [newCategory(last ? gridSizeOf(last) : DEFAULT_GRID, newRoundStep(game))], // цены — ×2, ×3 к первому раунду
   }
   return { game: { ...game, rounds: [...game.rounds, round] }, round }
 }
@@ -141,7 +154,7 @@ export function sortByValue(questions: Question[]): Question[] {
 
 // Всё содержимое вопроса: слайды, ответ и шаги дерева (если вопрос ветвящийся)
 export function questionContents(question: Question): Content[] {
-  return [...question.slides, question.answer, ...treeContents(question.tree)]
+  return [...question.slides, question.answer, ...treeContents(question.tree), ...(question.hints ?? [])]
 }
 
 // id всех файлов вопроса — чтобы удалить их из хранилища вместе с вопросом
@@ -223,7 +236,7 @@ export const TEAM_EMOJI = [
   '🍉', '☕', '🎸', '🎯', '🎲', '🏆', '💎', '👑', '🎩', '🧠',
 ]
 
-// Добавить команду в конец: «Команда N», где N — первый свободный номер
+// Добавить команду в конец: «Команда N», где N — её место в списке, а если такое имя занято — следующий свободный номер
 export function addTeam(game: Game): Game {
   if (game.teams.length >= MAX_TEAMS) return game
   const names = new Set(game.teams.map((t) => t.name))
@@ -414,9 +427,16 @@ export function updateQuestion(game: Game, questionId: string, change: (q: Quest
 // Содержимое игры (вопросы, файлы, названия) берём из `content` — это свежая версия из хранилища,
 // а ход партии (счёт команд и сыгранные вопросы) — из `progress`, сохранённой партии.
 // Нужно, чтобы правки в редакторе не терялись, если игра уже начата.
-export function mergeProgress(content: Game, progress: Game): Game {
+export type GameProgress = {
+  id: string
+  teams: Pick<Team, 'id' | 'score'>[]
+  rounds: { categories: { questions: Pick<Question, 'id' | 'played'>[] }[] }[]
+}
+
+export function mergeProgress(content: Game, progress: GameProgress): Game {
   const scores = new Map(progress.teams.map((t) => [t.id, t.score]))
-  const played = new Set(allQuestions(progress).filter((q) => q.played).map((q) => q.id))
+  const questions = progress.rounds.flatMap((r) => r.categories.flatMap((c) => c.questions))
+  const played = new Set(questions.filter((q) => q.played).map((q) => q.id))
 
   const withPlayed = allQuestions(content).reduce(
     (game, q) => (played.has(q.id) ? updateQuestion(game, q.id, (x) => ({ ...x, played: true })) : game),

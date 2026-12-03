@@ -1,6 +1,10 @@
 import { APP_KEY } from './site'
+import type { GameProgress } from './game'
+import type { LogEntry } from './log'
 import type { BranchState } from './tree'
-import type { Game, MediaRef } from './types'
+import type { AuctionState, CatState } from './catAuction'
+import type { HintState } from './hints'
+import type { Game, HallSizes, MediaRef, PlaceTarget, Placement } from './types'
 
 // «Живое» состояние игры, которое пульт передаёт экрану зала.
 // Предпросмотр и история отмен сюда НЕ входят — они существуют только на пульте.
@@ -18,7 +22,8 @@ export type LiveState = {
   triedTeamIds: string[] // кто уже ошибся на открытом вопросе — им перехватывать нельзя
   viewOnly?: boolean // открыт уже сыгранный вопрос — только показать: счёт и ход не меняются
   screenHidden: boolean // экран зала скрыт заставкой
-  hallMouse?: boolean // ведущий разрешил управлять мышью прямо на экране зала (ячейки, панель внизу)
+  hallMouse?: boolean // управлять мышью прямо на экране зала (ячейки, панель внизу); пусто — включено, false — ведущий выключил
+  resizeHall?: boolean // режим «Растянуть в зале»: у объектов в зале рамки и уголки, их тянут мышью
   timer: TimerState | null // таймер открытого вопроса (null — у вопроса нет таймера)
   video: VideoState | null // видео в зале, которым управляет ведущий (null — ни одно не запускали)
   final?: FinalState | null // ход финального раунда (функции — в final.ts); в старых сохранениях его нет
@@ -28,6 +33,13 @@ export type LiveState = {
   unlockedRoundIds?: string[] // скрытые раунды, которые уже открыли (правилом или ведущий)
   rulesDone?: string[] // правила, которые ведущий уже выполнил или пропустил — больше не предлагаем
   shownMedia?: MediaRef | null // картинка или видео во весь экран зала (действие правила)
+  shownText?: string | null // надпись во весь экран зала (действие правила)
+  log?: LogEntry[] // журнал партии: кто, за что и сколько получил (log.ts)
+  cat?: CatState | null // открыт «Кот в мешке»: кому его отдали (функции — catAuction.ts)
+  auction?: AuctionState | null // открыт аукцион: ставки команд, идут ли ещё торги
+  turnBeforeRound?: { roundId: string; turnTeamId: string | null } | null // ход до перехода в новый раунд (вернулись, ничего не сыграв, — ход как был)
+  hint?: HintState | null // подсказки открытого вопроса: сколько показали, какая сейчас в зале (hints.ts)
+  marks?: Record<string, boolean> // вопрос «для всех команд»: кто ответил верно / неверно (отмечает ведущий; нет отметки — не ответили)
 }
 
 // Финальный раунд: убирание тем → ставки → вопрос → итоги.
@@ -92,6 +104,13 @@ export type Message =
   | { type: 'hall'; status: HallStatus } // зал → пульт: ждёт клика / готов (звук разрешён) / закрыт
   | { type: 'hall-media'; done: number; total: number } // зал → пульт: сколько файлов игры уже загружено
   | { type: 'hall-action'; action: HallAction } // зал → пульт: ведущий нажал мышью на экране зала
+  | { type: 'host'; instance: string; reply?: boolean } // пульт → пультам: «я открыт» (два пульта сразу — предупреждение)
+  | { type: 'host-bye'; instance: string } // пульт закрылся
+
+// Включена ли «Мышь в зале» (по умолчанию — да: мышь в руке у ведущего, а не у зрителей)
+export function hallMouseOn(s: Pick<LiveState, 'hallMouse'>): boolean {
+  return s.hallMouse !== false
+}
 
 // Что ведущий может сделать мышью прямо на экране зала (если на пульте включено «Мышь в зале»).
 // Зал только просит — решает и меняет игру пульт, как будто ведущий нажал у себя.
@@ -104,64 +123,137 @@ export type HallAction =
   | { kind: 'correct' } // «Верно» отвечающей команде
   | { kind: 'wrong' } // «Неверно» отвечающей команде
   | { kind: 'close' } // закрыть вопрос, вернуться к табло
+  // Режим «Растянуть в зале» (работает и без «Мыши в зале»):
+  | { kind: 'size'; id: keyof HallSizes; value: number } // ведущий растянул текст, картинки или таймер — новый размер, %
+  | { kind: 'item-size'; key: string; value: number } // растянул отдельную ячейку, категорию, команду или шапку
+  | { kind: 'place'; questionId: string; target: PlaceTarget; place: Placement } // передвинул объект слайда со своей расстановкой
+  | { kind: 'resize-done' } // «Готово» — выключить режим
 
 // Канал связи между окнами одного браузера
 export const CHANNEL = APP_KEY
 
-// v2 — вопросы из слайдов; сохранения старого вида просто не читаем
-const STORAGE_KEY = `${APP_KEY}:live:v2`
+// Ход партии хранится отдельно для каждой игры: открыли на пульте другую игру — счёт первой не пропадает.
+// v3 — партия у каждой игры своя (в v2 была одна на весь браузер)
+const STATE_PREFIX = `${APP_KEY}:live:v3:`
+const OLD_STATE_KEY = `${APP_KEY}:live:v2`
+const REHEARSAL_PREFIX = `${APP_KEY}:rehearsal:v2:`
+const OLD_REHEARSAL_KEY = `${APP_KEY}:rehearsal`
 
-// Сохранение на случай, если вкладку пульта случайно закрыли
-export function loadState(): Partial<LiveState> | null {
+function readJson<T>(key: string): T | null {
   try {
-    localStorage.removeItem('svoya-igra:live') // сохранение старого вида больше не нужно
-    const raw = localStorage.getItem(STORAGE_KEY)
-    return raw ? (JSON.parse(raw) as Partial<LiveState>) : null
+    const raw = localStorage.getItem(key)
+    return raw ? (JSON.parse(raw) as T) : null
   } catch {
     return null
   }
 }
 
-export function saveState(state: LiveState) {
+// При отказе пульт предупредит ведущего. Прежние сохранения остаются на месте.
+function writeJson(key: string, value: unknown): boolean {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+    localStorage.setItem(key, JSON.stringify(value))
+    return true
   } catch {
-    // хранилище недоступно — игра продолжится без сохранения
+    return false
   }
+}
+
+function remove(key: string) {
+  try {
+    localStorage.removeItem(key)
+  } catch {
+    // ничего страшного
+  }
+}
+
+type SavedState = Partial<Omit<LiveState, 'game'>> & { game: GameProgress }
+
+// Старое сохранение читается и тогда, когда для его переноса пока не хватает места.
+function readParty<T extends SavedState>(gameId: string, prefix: string, oldKey: string): T | null {
+  const key = prefix + gameId
+  const saved = readJson<T>(key)
+  if (saved?.game?.id === gameId) return saved
+  const old = readJson<T>(oldKey)
+  if (old?.game?.id !== gameId) return null
+  if (writeJson(key, old)) remove(oldKey)
+  return old
+}
+
+function clearParty(gameId: string, prefix: string, oldKey: string) {
+  remove(prefix + gameId)
+  if (readJson<SavedState>(oldKey)?.game?.id === gameId) remove(oldKey)
+}
+
+// Сохранённая партия этой игры (на случай, если вкладку пульта случайно закрыли)
+export function loadState(gameId: string): SavedState | null {
+  return readParty(gameId, STATE_PREFIX, OLD_STATE_KEY)
+}
+
+// false — партия не записалась: если закрыть вкладку пульта, счёт пропадёт
+export function saveState(state: LiveState): boolean {
+  // Форма совместима с прошлыми версиями. Тексты и оформление пульт берёт из самой игры.
+  const game: GameProgress = {
+    id: state.game.id,
+    teams: state.game.teams.map(({ id, score }) => ({ id, score })),
+    rounds: state.game.rounds.map((r) => ({
+      categories: r.categories.map((c) => ({
+        questions: c.questions.filter((q) => q.played).map(({ id }) => ({ id, played: true })),
+      })),
+    })),
+  }
+  return writeJson(STATE_PREFIX + game.id, { ...state, game })
+}
+
+export function clearState(gameId: string) {
+  clearParty(gameId, STATE_PREFIX, OLD_STATE_KEY)
+}
+
+// Начата ли у игры партия (для пометки в «Моих играх»)
+export function hasSavedState(gameId: string): boolean {
+  const saved = loadState(gameId)
+  return !!saved?.game?.teams?.some((t) => t.score !== 0) || !!saved?.game?.rounds?.some((r) => r.categories.some((c) => c.questions.some((q) => q.played)))
 }
 
 // Репетиция: партия, какой она была до репетиции. Лежит отдельно — на случай перезагрузки пульта посреди репетиции.
-const REHEARSAL_KEY = `${APP_KEY}:rehearsal`
-
 export function saveRehearsal(state: LiveState) {
-  try {
-    localStorage.setItem(REHEARSAL_KEY, JSON.stringify(state))
-  } catch {
-    // хранилище недоступно — партию до репетиции помним только в памяти пульта
-  }
+  return writeJson(REHEARSAL_PREFIX + state.game.id, state)
 }
 
-export function loadRehearsal(): LiveState | null {
-  try {
-    const raw = localStorage.getItem(REHEARSAL_KEY)
-    return raw ? (JSON.parse(raw) as LiveState) : null
-  } catch {
-    return null
-  }
+export function loadRehearsal(gameId: string): LiveState | null {
+  return readParty<LiveState>(gameId, REHEARSAL_PREFIX, OLD_REHEARSAL_KEY)
 }
 
-export function clearRehearsal() {
-  try {
-    localStorage.removeItem(REHEARSAL_KEY)
-  } catch {
-    // ничего страшного
-  }
+export function clearRehearsal(gameId: string) {
+  clearParty(gameId, REHEARSAL_PREFIX, OLD_REHEARSAL_KEY)
 }
 
-export function clearState() {
-  try {
-    localStorage.removeItem(STORAGE_KEY)
-  } catch {
-    // ничего страшного
-  }
+// Если восстановление сорвётся, оставляем исходную партию для следующей попытки.
+export function restoreRehearsal(gameId: string): LiveState | null {
+  const original = loadRehearsal(gameId)
+  if (!original) return null
+  const restored = { ...original, rehearsal: false, video: null }
+  if (!saveState(restored)) return null
+  clearRehearsal(gameId)
+  return restored
+}
+
+// Пульт сломался на открытом вопросе: закрыть его в сохранённой партии (счёт и сыгранные ячейки остаются)
+export function closeSavedQuestion(gameId: string) {
+  const saved = loadState(gameId)
+  if (!saved) return
+  writeJson(STATE_PREFIX + gameId, {
+    ...saved,
+    current: null,
+    slideIndex: 0,
+    showAnswer: false,
+    answeringTeamId: null,
+    triedTeamIds: [],
+    viewOnly: false,
+    timer: null,
+    video: null,
+    branch: null,
+    shownMedia: null,
+    shownText: null,
+    resizeHall: false,
+  } satisfies SavedState)
 }

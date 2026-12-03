@@ -5,32 +5,23 @@ import SizeSliders from '../components/SizeSliders'
 import PreviewView from '../components/PreviewView'
 import HostSettings, { GearIcon } from '../components/HostSettings'
 import MediaStatus from '../components/MediaStatus'
+import AllAnswers from '../components/AllAnswers'
+import GameLog from '../components/GameLog'
 import HowToRun from '../components/HowToRun'
 import FinalHost, { FinalAnswers } from '../components/FinalHost'
-import {
-  betsReady,
-  FINAL_TIMER_SEC,
-  finalStateOf,
-  participants,
-  remainingThemes,
-  removeTheme,
-  remover,
-  withFinalScores,
-} from '../final'
+import { finalStateOf, remover } from '../final'
 import QuestionView from '../components/QuestionView'
 import Scoreboard from '../components/Scoreboard'
 import {
   CHANNEL,
   clearRehearsal,
   clearState,
-  loadRehearsal,
+  hallMouseOn,
+  restoreRehearsal,
   loadState,
   newTimer,
-  pauseTimer,
   saveRehearsal,
   saveState,
-  startTimer,
-  type Current,
   type LiveState,
   type HallAction,
   type HallStatus,
@@ -39,110 +30,66 @@ import {
 import { VideoContext, type VideoCommand } from '../videoControl'
 import { playTimeUp } from '../sounds'
 import { updateStoredGame } from '../db'
-import { hiddenQuestions, mergeProgress, nextTeamId, rehearsalCells, roundById } from '../game'
-import { chooseOption, startBranch } from '../tree'
+import { hiddenQuestions, mergeProgress, nextTeamId, rehearsalCells, roundById, updateQuestion } from '../game'
+import { setContentPlace } from '../placement'
 import { describeRule, readyRules } from '../rules'
 import { BranchBody, BranchControls } from '../components/BranchHost'
-import type { Game, Question, Rule, Theme } from '../types'
-import { FONTS, TONES } from '../theme'
-import { usePinnedControls, type ControlId } from '../hostControls'
+import type { Game, PlaceTarget, Placement, Question, Rule, Theme } from '../types'
+import { clampSize, FONTS, hallSizes, TONES } from '../theme'
+import { quickHostControls, usePinnedControls, type ControlId } from '../hostControls'
+import { hostKey, typingInField } from '../hostKeys'
 import { usePreload } from '../preload'
-
-// Свежая партия: игра из хранилища, всё по нулям
-function freshState(game: Game): LiveState {
-  return {
-    game,
-    roundId: game.rounds[0]?.id ?? null,
-    current: null,
-    slideIndex: 0,
-    showAnswer: false,
-    answeringTeamId: null,
-    turnTeamId: game.teams[0]?.id ?? null,
-    triedTeamIds: [],
-    screenHidden: false,
-    timer: null,
-    video: null,
-  }
-}
+import { isForAll } from '../special'
+import CatAuctionHost from '../components/CatAuctionHost'
+import HintsHost from '../components/HintsHost'
+import { hintsOf } from '../hints'
+import {
+  answerCorrect,
+  answerPoints,
+  hideHint,
+  showHint,
+  answerWrong,
+  auctionNow,
+  auctionSetBet,
+  auctionStart,
+  catNow,
+  chooseBranch,
+  finalMark as finalMarkIn,
+  finalRemoveTheme as finalRemoveThemeIn,
+  finalReveal as finalRevealIn,
+  finalSetBet as finalSetBetIn,
+  finalShowQuestion as finalShowQuestionIn,
+  freshState,
+  goToSlide as goToSlideIn,
+  openCell as openCellIn,
+  openedQuestion,
+  roundLocked as isRoundLocked,
+  runRule as applyRule,
+  selectAnswering,
+  setTurn as setTurnIn,
+  showAnswer as showAnswerIn,
+  skipRule as skipRuleIn,
+  switchRound as switchRoundIn,
+  toggleTimer as toggleTimerIn,
+  unlockQuestion,
+  unlockRound,
+  viewPlayedCell,
+  adjustScore as adjustScoreIn,
+  closeQuestion as closeQuestionIn,
+  markAll as markAllIn,
+  revealAll as revealAllIn,
+  setScore as setScoreIn,
+  type CellRef,
+} from '../play'
 
 const HISTORY_LIMIT = 50
-const DEFAULT_TIMER_SEC = 30 // клавиша T на вопросе без таймера
-
-type CellRef = { categoryId: string; questionId: string }
-
-// ---- Чистые функции: берут состояние и возвращают новое ----
-
-function withPlayed(s: LiveState, cell: Current): LiveState {
-  if (!cell) return s
-  return {
-    ...s,
-    game: {
-      ...s.game,
-      rounds: s.game.rounds.map((r) => ({
-        ...r,
-        categories: r.categories.map((c) =>
-          c.id !== cell.categoryId
-            ? c
-            : { ...c, questions: c.questions.map((q) => (q.id === cell.questionId ? { ...q, played: true } : q)) },
-        ),
-      })),
-    },
-  }
-}
-
-function withScore(s: LiveState, teamId: string, delta: number): LiveState {
-  return withTeamScore(s, teamId, (score) => score + delta)
-}
-
-function withTeamScore(s: LiveState, teamId: string, change: (score: number) => number): LiveState {
-  return {
-    ...s,
-    game: { ...s.game, teams: s.game.teams.map((t) => (t.id === teamId ? { ...t, score: change(t.score) } : t)) },
-  }
-}
-
-// Закрыть вопрос: ячейка сыграна, ход переходит к следующей команде по кругу
-// (если вопрос открывали только посмотреть — ход остаётся у той же команды)
-function withClosed(s: LiveState): LiveState {
-  return {
-    ...withPlayed(s, s.current),
-    current: null,
-    slideIndex: 0,
-    showAnswer: false,
-    answeringTeamId: null,
-    triedTeamIds: [],
-    viewOnly: false,
-    turnTeamId: s.viewOnly ? s.turnTeamId : nextTeamId(s.game, s.turnTeamId),
-    timer: null,
-    video: null,
-    branch: null,
-  }
-}
-
-// Таймер вопроса: закреплённое на пульте время (📌) важнее времени из редактора
-function questionTimer(question: Question | undefined, theme: Theme) {
-  return newTimer(theme.pinnedTimerSec ?? question?.timerSec)
-}
-
-// Только что открытый вопрос: первый слайд, ответ скрыт, таймер ждёт запуска, ветвящийся — на первом шаге
-function openedQuestion(question: Question | undefined, theme: Theme): Partial<LiveState> {
-  return {
-    slideIndex: 0,
-    showAnswer: false,
-    triedTeamIds: [],
-    viewOnly: false,
-    timer: questionTimer(question, theme),
-    video: null,
-    branch: question?.tree ? startBranch(question.tree) : null,
-  }
-}
 
 // Пульт ведущего: управляет игрой и передаёт состояние экрану зала.
 export default function HostApp({ initialGame }: { initialGame: Game }) {
   // Если вкладку закрывали посреди этой же игры — продолжаем с того же места.
   // Вопросы берём свежие из хранилища (их могли поправить в редакторе), счёт и сыгранные ячейки — из партии.
   const [live, setLive] = useState<LiveState>(() => {
-    const saved = loadState()
+    const saved = loadState(initialGame.id)
     if (saved?.game?.id !== initialGame.id) return freshState(initialGame)
     const game = mergeProgress(initialGame, saved.game)
     // Команды могли удалить на экране «Команды» — тогда снимаем выбор, а ход отдаём первой
@@ -155,10 +102,11 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
       turnTeamId: exists(saved.turnTeamId) ? saved.turnTeamId : (game.teams[0]?.id ?? null),
       triedTeamIds: (saved.triedTeamIds ?? []).filter(exists),
       video: null, // видео после перезагрузки не продолжаем само — ведущий запустит снова
-      rehearsal: !!saved.rehearsal && loadRehearsal()?.game?.id === initialGame.id, // без запомненной партии репетиция не продолжится
+      rehearsal: !!saved.rehearsal,
     }
   })
   const [history, setHistory] = useState<LiveState[]>([]) // для Ctrl+Z, только на пульте
+  const [rehearsalError, setRehearsalError] = useState<string | null>(null)
   const historyBeforeRehearsal = useRef<LiveState[]>([]) // Ctrl+Z до репетиции — вернём после неё
   const [lastCell, setLastCell] = useState(-1) // какой вопрос репетиции открывали последним (номер в rehearsalCells)
   const [previewMode, setPreviewMode] = useState(false) // только на пульте
@@ -166,8 +114,11 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
   const [hallStatus, setHallStatus] = useState<HallStatus | null>(null) // null — зал ещё не отзывался
   const [hallMedia, setHallMedia] = useState<{ done: number; total: number } | null>(null) // файлы, загруженные в зале
   const [settingsOpen, setSettingsOpen] = useState(false) // открыта панель настроек (⚙)
+  const settingsButton = useRef<HTMLButtonElement>(null)
   const [howToOpen, setHowToOpen] = useState(false) // открыта памятка «Как провести игру»
+  const [logOpen, setLogOpen] = useState(false) // открыт журнал партии
   const { pinned, toggle: togglePin } = usePinnedControls() // кнопки на панели ведущего
+  const [otherHosts, setOtherHosts] = useState<string[]>([]) // пульт открыт ещё в других окнах — зал слушает все сразу
 
   const channelRef = useRef<BroadcastChannel | null>(null)
   const liveRef = useRef(live)
@@ -175,7 +126,6 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
 
   const { game, current, slideIndex, showAnswer, answeringTeamId, turnTeamId, triedTeamIds, screenHidden } = live
   const unlockedIds = live.unlockedIds ?? []
-  const unlockedRoundIds = live.unlockedRoundIds ?? []
   const rulesDone = live.rulesDone ?? []
   const round = roundById(game, live.roundId)
   // Финальный раунд идёт по своим шагам (final.ts); в обычном раунде final = null
@@ -192,22 +142,42 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
       if (e.data.type === 'hall') setHallStatus(e.data.status)
       if (e.data.type === 'hall-media') setHallMedia({ done: e.data.done, total: e.data.total })
       if (e.data.type === 'hall-action') hallActionRef.current(e.data.action)
+      // Второй пульт: отзываемся, чтобы и он знал о нас, и показываем предупреждение
+      if (e.data.type === 'host' && e.data.instance !== instance) {
+        const other = e.data.instance
+        setOtherHosts((list) => (list.includes(other) ? list : [...list, other]))
+        if (!e.data.reply) channel.postMessage({ type: 'host', instance, reply: true } satisfies Message)
+      }
+      if (e.data.type === 'host-bye') {
+        const other = e.data.instance
+        setOtherHosts((list) => list.filter((id) => id !== other))
+      }
     }
+    const instance = crypto.randomUUID() // этот пульт
+    channel.postMessage({ type: 'host', instance } satisfies Message) // «есть кто ещё?»
+    const bye = () => channel.postMessage({ type: 'host-bye', instance } satisfies Message)
+    window.addEventListener('pagehide', bye)
     return () => {
+      window.removeEventListener('pagehide', bye)
+      bye()
       channel.close()
       channelRef.current = null
     }
   }, [])
 
-  // При каждом изменении: сохранить и отправить в зал
+  // При каждом изменении: сохранить и отправить в зал. Не записалось — предупреждаем ведущего
+  const [partyUnsaved, setPartyUnsaved] = useState(false)
   useEffect(() => {
     liveRef.current = live
-    saveState(live)
+    // Записать в хранилище браузера можно только здесь, а результат нужен на экране — поэтому setState в эффекте
+    // eslint-disable-next-line react/set-state-in-effect
+    setPartyUnsaved(!saveState(live))
     channelRef.current?.postMessage({ type: 'state', state: live } satisfies Message)
   }, [live])
 
   // Действие, которое можно отменить через Ctrl+Z
   function commit(next: LiveState) {
+    if (next === live) return // действие сейчас невозможно (функции play.ts вернули то же состояние)
     setHistory((h) => [...h.slice(-(HISTORY_LIMIT - 1)), live])
     setLive(next)
   }
@@ -228,7 +198,6 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
 
   const currentCell = find(current)
   const previewCell = find(preview)
-  const value = currentCell.question?.value ?? 0
 
   // Клик по ячейке: в режиме предпросмотра — только на пульте, иначе — играем вопрос
   function handleCellClick(categoryId: string, questionId: string) {
@@ -243,8 +212,7 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
   function openCell(categoryId: string, questionId: string) {
     // В репетиции «Следующий вопрос» продолжит с этой ячейки
     if (live.rehearsal) setLastCell(cells.findIndex((c) => c.questionId === questionId))
-    const { question } = find({ categoryId, questionId })
-    commit({ ...live, ...openedQuestion(question, game.theme), current: { categoryId, questionId }, answeringTeamId: turnTeamId })
+    commit(openCellIn(live, { categoryId, questionId }))
   }
 
   // Клик по сыгранной (красной) ячейке: вопрос открывается только посмотреть — без «Верно / Неверно»
@@ -253,35 +221,12 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
       setPreview({ categoryId, questionId })
       return
     }
-    const { question } = find({ categoryId, questionId })
-    commit({
-      ...live,
-      ...openedQuestion(question, game.theme),
-      current: { categoryId, questionId },
-      answeringTeamId: null,
-      viewOnly: true,
-    })
+    commit(viewPlayedCell(live, { categoryId, questionId }))
   }
 
   // Ветвящийся вопрос: ведущий нажал вариант. Баллы — сразу или одной суммой в конце ветки, следующий шаг.
   function chooseBranchOption(option: number) {
-    const tree = currentCell.question?.tree
-    if (!tree || !live.branch || live.branch.done || !answeringTeamId || live.viewOnly) return
-    const node = tree.nodes.find((n) => n.id === live.branch!.nodeId)
-    const points = node?.options[option]?.points ?? 0
-    const branch = chooseOption(tree, live.branch, option)
-    const gained = tree.scoring === 'per-step' ? points : branch.done ? branch.earned : 0
-    // Вариант может открыть скрытый вопрос на табло
-    const unlock = node?.options[option]?.unlockQuestionId
-    const unlockable = unlock && hiddenQuestions(game).some((h) => h.id === unlock) && !unlockedIds.includes(unlock)
-    commit({
-      ...withScore(live, answeringTeamId, gained),
-      unlockedIds: unlockable ? [...unlockedIds, unlock] : unlockedIds,
-      branch,
-      showAnswer: false,
-      timer: questionTimer(currentCell.question, game.theme),
-      video: null,
-    })
+    commit(chooseBranch(live, option))
   }
 
   // Ведущий нажал скрытую ячейку: в предпросмотре — посмотреть её, иначе — открыть (с подтверждением)
@@ -292,117 +237,86 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
     }
     const label = hiddenQuestions(game).find((h) => h.id === questionId)?.label ?? 'скрытый вопрос'
     if (!window.confirm(`Открыть скрытый вопрос «${label}»? В зале он появится на табло.`)) return
-    commit({ ...live, unlockedIds: [...unlockedIds, questionId] })
+    commit(unlockQuestion(live, questionId))
   }
 
   function closeQuestion() {
-    commit(withClosed(live))
+    commit(closeQuestionIn(live))
+  }
+
+  // Вопрос «для всех команд»: отметка команды и итог
+  function markAll(teamId: string, correct: boolean) {
+    commit(markAllIn(live, teamId, correct))
+  }
+
+  function revealAll() {
+    commit(revealAllIn(live))
   }
 
   // ---- Правила «ЕСЛИ → ТО» ----
   // Пока вопрос открыт, правила ждут; на табло пульт предлагает выполнить их по одному.
-  const pendingRules = current ? [] : readyRules(game, rulesDone, unlockedIds)
+  const pendingRules = current ? [] : readyRules(game, rulesDone, unlockedIds, live.log)
 
   function runRule(rule: Rule) {
-    const { then } = rule
-    commit({
-      ...live,
-      rulesDone: [...rulesDone, rule.id],
-      unlockedIds: then.kind === 'unlock-question' && !unlockedIds.includes(then.target) ? [...unlockedIds, then.target] : unlockedIds,
-      unlockedRoundIds:
-        then.kind === 'open-round' && !unlockedRoundIds.includes(then.target) ? [...unlockedRoundIds, then.target] : unlockedRoundIds,
-      shownMedia: then.kind === 'show-media' && then.media ? then.media : live.shownMedia,
-    })
+    commit(applyRule(live, rule))
   }
 
   function skipRule(rule: Rule) {
-    commit({ ...live, rulesDone: [...rulesDone, rule.id] })
+    commit(skipRuleIn(live, rule))
   }
 
   // Скрытый раунд закрыт, пока его не откроет правило или ведущий
-  const roundLocked = (r: { id: string; hidden?: boolean }) => !!r.hidden && !unlockedRoundIds.includes(r.id)
+  const roundLocked = (r: { id: string; hidden?: boolean }) => isRoundLocked(live, r)
 
   function openHiddenRound(roundId: string, title: string) {
     if (current) return
     if (!window.confirm(`Открыть скрытый раунд «${title}»? После этого на него можно переключиться.`)) return
-    commit({ ...live, unlockedRoundIds: [...unlockedRoundIds, roundId] })
+    commit(unlockRound(live, roundId))
   }
 
   // Перейти к другому раунду (только с табло, не посреди вопроса); отменяется через Ctrl+Z
   function switchRound(roundId: string) {
-    if (current || roundId === round.id) return
-    const target = game.rounds.find((r) => r.id === roundId)
-    if (target && roundLocked(target)) return
-    commit({ ...live, roundId })
+    const next = switchRoundIn(live, roundId)
+    if (next === live) return
+    commit(next)
     setPreview(null)
   }
 
   // Верно: команда получает стоимость, вопрос закрывается, ход — следующей по кругу
   function handleCorrect(teamId: string) {
-    if (!currentCell.question || currentCell.question.tree || live.viewOnly || triedTeamIds.includes(teamId)) return
-    commit(withClosed(withScore(live, teamId, value)))
+    commit(answerCorrect(live, teamId))
   }
 
   // Неверно: команда теряет стоимость, вопрос остаётся открытым — его могут перехватить остальные
   function handleWrong(teamId: string) {
-    if (!currentCell.question || currentCell.question.tree || live.viewOnly || triedTeamIds.includes(teamId)) return
-    commit({ ...withScore(live, teamId, -value), answeringTeamId: null, triedTeamIds: [...triedTeamIds, teamId] })
+    commit(answerWrong(live, teamId))
   }
 
   // ---- Финал ----
 
   // Команда убрала тему (ведущий нажал её на пульте)
   function finalRemoveTheme(categoryId: string) {
-    if (final) commit({ ...live, final: removeTheme(round, final, categoryId) })
+    commit(finalRemoveThemeIn(live, categoryId))
   }
 
   // Ставку вписывают по цифре — каждую не запоминаем для Ctrl+Z
   function finalSetBet(teamId: string, bet: number | undefined) {
-    setLive((s) => {
-      const f = finalStateOf(s.final, roundById(s.game, s.roundId))
-      const bets = { ...f.bets }
-      if (bet === undefined) delete bets[teamId]
-      else bets[teamId] = bet
-      return { ...s, final: { ...f, bets } }
-    })
+    setLive((s) => finalSetBetIn(s, teamId, bet))
   }
 
-  // Ставки сделаны — открываем вопрос оставшейся темы. Отвечают все играющие сразу (на бумажках).
+  // Ставки сделаны — открываем вопрос оставшейся темы
   function finalShowQuestion() {
-    if (!final || !betsReady(game, final)) return
-    const theme = remainingThemes(round, final)[0]
-    if (!theme) return
-    const bets = Object.fromEntries(participants(game, final).map((t) => [t.id, final.bets[t.id]]))
-    commit({
-      ...live,
-      final: { ...final, bets, correct: {}, phase: 'question' },
-      current: { categoryId: theme.category.id, questionId: theme.question.id },
-      slideIndex: 0,
-      showAnswer: false,
-      answeringTeamId: null,
-      triedTeamIds: [],
-      timer: newTimer(theme.question.timerSec ?? FINAL_TIMER_SEC),
-      video: null,
-    })
+    commit(finalShowQuestionIn(live))
   }
 
   // Ведущий отметил ответ команды: верно / неверно
   function finalMark(teamId: string, correct: boolean) {
-    if (final) commit({ ...live, final: { ...final, correct: { ...final.correct, [teamId]: correct } } })
+    commit(finalMarkIn(live, teamId, correct))
   }
 
   // Итоги: счёт по ставкам, вопрос сыгран, зал показывает таблицу и ответ
   function finalReveal() {
-    if (!final) return
-    commit({
-      ...withPlayed({ ...live, game: withFinalScores(game, final) }, current),
-      final: { ...final, phase: 'results' },
-      current: null,
-      slideIndex: 0,
-      showAnswer: false,
-      timer: null,
-      video: null,
-    })
+    commit(finalRevealIn(live))
   }
 
   // Сигнал «время вышло» можно выключить
@@ -412,22 +326,17 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
 
   // Ручная правка счёта (вне вопроса тоже) — отменяется через Ctrl+Z
   function adjustScore(teamId: string, delta: number) {
-    commit(withScore(live, teamId, delta))
+    commit(adjustScoreIn(live, teamId, delta))
   }
 
   // Ведущий вписал счёт целиком — тоже отменяется через Ctrl+Z
   function setScore(teamId: string, score: number) {
-    commit(withTeamScore(live, teamId, () => score))
+    commit(setScoreIn(live, teamId, score))
   }
 
   // Листать слайды открытого вопроса: зал сразу показывает выбранный слайд
   function goToSlide(delta: number) {
-    const count = currentCell.question?.slides.length ?? 1
-    setLive((s) => {
-      const slideIndex = Math.min(Math.max(s.slideIndex + delta, 0), count - 1)
-      // Ушли со слайда с видео — оно останавливается
-      return slideIndex === s.slideIndex ? s : { ...s, slideIndex, video: null }
-    })
+    setLive((s) => goToSlideIn(s, delta))
   }
 
   // Команда видео в зале: играть / стоять, с какой секунды, громкость. Не отменяется через Ctrl+Z.
@@ -448,17 +357,13 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
 
   // Ответ в зале — таймер больше не нужен, останавливаем
   function showAnswerInHall() {
-    commit({ ...live, showAnswer: true, timer: live.timer && pauseTimer(live.timer) })
+    commit(showAnswerIn(live))
   }
 
   // Таймер: запустить / пауза (клавиша T). Не отменяется через Ctrl+Z — это не ход игры.
   // Если таймера у вопроса нет — запускаем на стандартное время.
   function toggleTimer() {
-    setLive((s) => {
-      const timer = s.timer ?? newTimer(s.game.theme.pinnedTimerSec ?? DEFAULT_TIMER_SEC)
-      if (!s.current || !timer) return s
-      return { ...s, timer: timer.endsAt === null ? startTimer(timer) : pauseTimer(timer) }
-    })
+    setLive((s) => toggleTimerIn(s))
   }
 
   // Ведущий выбрал время таймера (null — убрать таймер из зала). Таймер встаёт на начало и ждёт запуска.
@@ -477,14 +382,34 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
   }
 
   // Кто отвечает сейчас (основная команда или перехват). Ошибившимся командам отвечать нельзя.
+  // «Кот в мешке» ещё не отдан — нажатая команда его получает (это шаг игры: Ctrl+Z его отменит)
   function selectTeam(teamId: string | null) {
-    if (live.viewOnly || (teamId && triedTeamIds.includes(teamId))) return
-    setLive((s) => ({ ...s, answeringTeamId: teamId }))
+    const cat = catNow(live)
+    if (cat && !cat.teamId) commit(selectAnswering(live, teamId))
+    else setLive((s) => selectAnswering(s, teamId))
+  }
+
+  // Аукцион: ставку вписывают по цифре — каждую не запоминаем для Ctrl+Z; старт вопроса — запоминаем
+  function setAuctionBet(teamId: string, bet: number | null | undefined) {
+    setLive((s) => auctionSetBet(s, teamId, bet))
+  }
+
+  function startAuction() {
+    commit(auctionStart(live))
+  }
+
+  // Подсказка в зал: первый показ — шаг игры (может снять баллы), Ctrl+Z его отменит
+  function showHintInHall(index: number) {
+    commit(showHint(live, index))
+  }
+
+  function hideHintInHall() {
+    setLive((s) => hideHint(s))
   }
 
   // Ведущий передал ход другой команде — отменяется через Ctrl+Z
   function setTurn(teamId: string) {
-    if (teamId !== turnTeamId) commit({ ...live, turnTeamId: teamId })
+    commit(setTurnIn(live, teamId))
   }
 
   // Номер команды (клавиша или кружок на счёте): на табло — передать ход, в вопросе — кто отвечает
@@ -499,8 +424,27 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
     void updateStoredGame(game.id, (g) => ({ ...g, theme: { ...g.theme, ...patch } }))
   }
 
+  // Ведущий передвинул объект слайда со своей расстановкой прямо в зале — правим вопрос в партии и в хранилище
+  function changeQuestionPlace(questionId: string, target: PlaceTarget, place: Placement) {
+    const change = (q: Question) => setContentPlace(q, target, place)
+    setLive((s) => ({ ...s, game: updateQuestion(s.game, questionId, change) }))
+    void updateStoredGame(game.id, (g) => updateQuestion(g, questionId, change))
+  }
+
+  // Размер отдельной ячейки, категории или команды; 100% — ключ убираем
+  function changeItemSize(key: string, value: number) {
+    const itemSizes = { ...game.theme.itemSizes }
+    if (value === 100) delete itemSizes[key]
+    else itemSizes[key] = value
+    changeTheme({ itemSizes })
+  }
+
+  function toggleResizeHall() {
+    setLive((s) => ({ ...s, resizeHall: !s.resizeHall }))
+  }
+
   function toggleHallMouse() {
-    setLive((s) => ({ ...s, hallMouse: !s.hallMouse }))
+    setLive((s) => ({ ...s, hallMouse: !hallMouseOn(s) }))
   }
 
   function toggleScreenHidden() {
@@ -522,7 +466,12 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
 
   function startRehearsal() {
     if (live.rehearsal || current) return
-    saveRehearsal(live)
+    if (!saveRehearsal(live)) {
+      setSettingsOpen(false)
+      setRehearsalError('Репетиция не началась. Браузер не смог сохранить исходный счёт и ход партии. Проверьте свободное место и разрешение на хранение данных, затем нажмите «Репетиция» ещё раз.')
+      return
+    }
+    setRehearsalError(null)
     historyBeforeRehearsal.current = history
     setHistory([])
     setPreview(null)
@@ -531,9 +480,14 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
   }
 
   function endRehearsal() {
-    const before = loadRehearsal()
-    clearRehearsal()
-    setLive(before && before.game.id === game.id ? { ...before, rehearsal: false, video: null } : { ...withClosed(live), rehearsal: false })
+    const restored = restoreRehearsal(game.id)
+    if (!restored) {
+      setSettingsOpen(false)
+      setRehearsalError('Пока не удалось восстановить исходную партию. Репетиция ещё идёт. Проверьте хранилище браузера и нажмите «Закончить репетицию» ещё раз.')
+      return
+    }
+    setRehearsalError(null)
+    setLive(restored)
     setHistory(historyBeforeRehearsal.current)
     historyBeforeRehearsal.current = []
     setLastCell(-1)
@@ -562,9 +516,10 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
   }
 
   function resetGame() {
-    clearRehearsal()
+    setRehearsalError(null)
+    clearRehearsal(game.id)
     historyBeforeRehearsal.current = []
-    clearState()
+    clearState(game.id)
     setLive(freshState({ ...initialGame, theme: game.theme })) // вид команд, выбранный в игре, оставляем
     setHistory([])
     setPreview(null)
@@ -572,7 +527,16 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
 
   // Ведущий нажал мышью на экране зала (включено «Мышь в зале»): делаем то же, что кнопки пульта
   function handleHallAction(action: HallAction) {
-    if (!live.hallMouse || live.screenHidden) return
+    // «Растянуть в зале» — свой режим, работает и без «Мыши в зале»
+    if (action.kind === 'size' || action.kind === 'item-size' || action.kind === 'place' || action.kind === 'resize-done') {
+      if (!live.resizeHall) return
+      if (action.kind === 'size') changeTheme({ sizes: { ...hallSizes(game.theme), [action.id]: clampSize(action.value) } })
+      else if (action.kind === 'item-size') changeItemSize(action.key, clampSize(action.value))
+      else if (action.kind === 'place') changeQuestionPlace(action.questionId, action.target, action.place)
+      else toggleResizeHall()
+      return
+    }
+    if (!hallMouseOn(live) || live.screenHidden) return
     const tree = currentCell.question?.tree
     switch (action.kind) {
       case 'open': {
@@ -610,62 +574,63 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
     hallActionRef.current = handleHallAction
   })
 
+  function closeSettings() {
+    setSettingsOpen(false)
+    settingsButton.current?.focus()
+  }
+
   // Горячие клавиши
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      // Пока ведущий вписывает счёт или жмёт клавиши в плеере — горячие клавиши молчат
-      const target = e.target as HTMLElement | null
-      if (target?.closest('input, textarea, select, audio, video')) return
-
-      // Ctrl+Z — отменить последнее действие
-      if (e.ctrlKey && e.code === 'KeyZ') {
+      // Ctrl+S: партия и так сохраняется сама — не даём браузеру сохранять бесполезную копию страницы
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyS') {
         e.preventDefault()
-        undo()
         return
       }
-      // H — скрыть / показать экран зала
-      if (e.code === 'KeyH') toggleScreenHidden()
-      // Esc — закрыть настройки, предпросмотр или вопрос
-      if (e.code === 'Escape') {
-        if (howToOpen) setHowToOpen(false)
-        else if (settingsOpen) setSettingsOpen(false)
-        else if (preview) setPreview(null)
-        else if (current && !isFinal) closeQuestion() // вопрос финала закрывается только итогами
-      }
-      // P — режим предпросмотра (когда вопрос не открыт; в финале табло нет)
-      if (e.code === 'KeyP' && !current && !isFinal) togglePreviewMode()
-
-      // 1–9 и 0 — команда по номеру (0 = десятая): на табло — чей ход, в вопросе — кто отвечает
-      const digit = /^(Digit|Numpad)(\d)$/.exec(e.code)
-      if (digit && !isFinal) {
-        const index = digit[2] === '0' ? 9 : Number(digit[2]) - 1
-        const team = game.teams[index]
-        if (team) pickTeam(team.id)
-      }
-
-      if (!current) return
-
-      // ← / → — предыдущий / следующий слайд вопроса
-      if (e.code === 'ArrowRight') goToSlide(1)
-      if (e.code === 'ArrowLeft') goToSlide(-1)
-
-      // T — запустить / остановить таймер вопроса
-      if (e.code === 'KeyT') toggleTimer()
-
-      // Пробел — показать ответ в зале
-      if (e.code === 'Space') {
-        e.preventDefault()
-        if (!showAnswer && !isFinal) showAnswerInHall() // в финале ответ — вместе с итогами
-      }
-      // + / − — «Верно» / «Неверно» для выбранной команды (в дереве по правильности — варианты «Верно / Неверно»)
-      if (answeringTeamId && currentCell.question?.tree) {
-        if (currentCell.question.tree.branchBy === 'correctness') {
-          if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') chooseBranchOption(0)
-          if (e.key === '-' || e.code === 'NumpadSubtract') chooseBranchOption(1)
+      // В поле поиска и на кнопках открытой панели работают её собственные клавиши.
+      if (e.target instanceof Element && e.target.closest('[data-host-settings]')) return
+      if (typingInField(e.target)) return
+      const command = hostKey(e, { questionOpen: !!current, isFinal }) // какая клавиша что значит — hostKeys.ts
+      if (!command) return
+      // Пробел не должен нажимать кнопку под курсором, Ctrl+Z — отменять в браузере
+      if (command.kind === 'undo' || command.kind === 'answer') e.preventDefault()
+      const tree = currentCell.question?.tree
+      switch (command.kind) {
+        case 'undo':
+          return undo()
+        case 'toggle-screen':
+          return toggleScreenHidden()
+        case 'escape':
+          if (howToOpen) setHowToOpen(false)
+          else if (logOpen) setLogOpen(false)
+          else if (settingsOpen) closeSettings()
+          else if (preview) setPreview(null)
+          else if (current && !isFinal) closeQuestion() // вопрос финала закрывается только итогами
+          return
+        case 'preview-mode':
+          return togglePreviewMode()
+        case 'team': {
+          // на табло — чей ход, в вопросе — кто отвечает
+          const team = game.teams[command.index]
+          if (team) pickTeam(team.id)
+          return
         }
-      } else if (answeringTeamId) {
-        if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') handleCorrect(answeringTeamId)
-        if (e.key === '-' || e.code === 'NumpadSubtract') handleWrong(answeringTeamId)
+        case 'slide':
+          return goToSlide(command.delta)
+        case 'timer':
+          return toggleTimer()
+        case 'answer':
+          if (!showAnswer && !isFinal) showAnswerInHall() // в финале ответ — вместе с итогами
+          return
+        // + / − — «Верно» / «Неверно» для отвечающей команды; в дереве по правильности — варианты «Верно / Неверно»
+        case 'correct':
+        case 'wrong':
+          if (!answeringTeamId) return
+          if (tree) {
+            if (tree.branchBy === 'correctness') chooseBranchOption(command.kind === 'correct' ? 0 : 1)
+          } else if (command.kind === 'correct') handleCorrect(answeringTeamId)
+          else handleWrong(answeringTeamId)
+          return
       }
     }
     window.addEventListener('keydown', onKey)
@@ -674,7 +639,8 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
 
   const turnTeam = game.teams.find((t) => t.id === turnTeamId)
   const answeringTeam = game.teams.find((t) => t.id === answeringTeamId)
-  const stealing = triedTeamIds.length > 0 // основная команда ошиблась — идёт перехват
+  // Основная команда ошиблась — идёт перехват (у кота перехвата нет, на аукционе отвечают по очереди ставок)
+  const stealing = triedTeamIds.length > 0 && !catNow(live) && !auctionNow(live)
   // Что подсвечено на счёте: на табло — чей ход, в вопросе — кто отвечает
   // В финале подсвечена только команда, которая убирает тему
   const finalRemover = final?.phase === 'themes' ? remover(game, final) : undefined
@@ -764,11 +730,25 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
           <button
             type="button"
             onClick={toggleHallMouse}
-            aria-pressed={!!live.hallMouse}
+            aria-pressed={hallMouseOn(live)}
             title="Выбирать вопросы и вести игру мышкой прямо на экране зала"
-            className={toggleClass(!!live.hallMouse)}
+            className={toggleClass(hallMouseOn(live))}
           >
-            Мышь в зале: {live.hallMouse ? 'вкл' : 'выкл'}
+            Мышь в зале: {hallMouseOn(live) ? 'вкл' : 'выкл'}
+          </button>
+        )
+      case 'log':
+        return (
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsOpen(false)
+              setLogOpen(true)
+            }}
+            aria-expanded={logOpen}
+            className="h-11 rounded-lg border border-line px-4 text-sm hover:bg-cell"
+          >
+            📜 Журнал{live.log?.length ? ` · ${live.log.length}` : ''}
           </button>
         )
       case 'how-to':
@@ -823,8 +803,20 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
             {game.theme.showPhotos ? 'Свернуть фото' : 'Показать фото'}
           </button>
         )
+      case 'hall-resize':
+        return (
+          <button
+            type="button"
+            onClick={toggleResizeHall}
+            aria-pressed={!!live.resizeHall}
+            title="В зале у табло, команд, текста, картинок и таймера появятся уголки — тяните их мышью"
+            className={toggleClass(!!live.resizeHall)}
+          >
+            Растянуть в зале: {live.resizeHall ? 'вкл' : 'выкл'}
+          </button>
+        )
       case 'sizes':
-        return <SizeSliders theme={game.theme} onChange={(sizes) => changeTheme({ sizes })} />
+        return <SizeSliders theme={game.theme} onChange={changeTheme} />
       case 'timer-sound':
         return (
           <button type="button" onClick={toggleSounds} aria-pressed={game.theme.sounds.enabled} className={toggleClass(game.theme.sounds.enabled)}>
@@ -836,6 +828,12 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
 
   return (
     <div className="flex min-h-screen flex-col gap-6 bg-bg px-10 py-8 text-white">
+      {otherHosts.length > 0 && (
+        <p role="alert" className="rounded-lg border-2 border-white px-4 py-3 font-semibold">
+          ⚠ Пульт открыт ещё в одном окне или вкладке. Экран зала слушает оба — картинка будет мигать, а нажатия мышью в
+          зале сработают дважды. Закройте лишний пульт.
+        </p>
+      )}
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-4">
           <a href="#/" className="text-sm text-muted hover:text-white">
@@ -883,6 +881,7 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
           ))}
           <button
             type="button"
+            ref={settingsButton}
             onClick={() => setSettingsOpen(true)}
             aria-label="Настройки пульта"
             aria-expanded={settingsOpen}
@@ -898,12 +897,14 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
         <HostSettings
           render={renderControl}
           pinned={pinned}
+          quick={quickHostControls(live)}
           onTogglePin={togglePin}
-          onClose={() => setSettingsOpen(false)}
+          onClose={closeSettings}
         />
       )}
 
       {howToOpen && <HowToRun onClose={() => setHowToOpen(false)} />}
+      {logOpen && <GameLog game={game} log={live.log ?? []} rehearsal={!!live.rehearsal} onClose={() => setLogOpen(false)} />}
 
       {/* Зал ещё не открыт (или его закрыли) — подсказываем, с чего начать */}
       {(hallStatus === null || hallStatus === 'closed') && !current && (
@@ -930,7 +931,7 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
 
       {/* Правило «ЕСЛИ → ТО» сработало — ведущий решает, выполнить ли его */}
       {pendingRules.slice(0, 1).map((rule) => {
-        const text = describeRule(game, rule)
+        const text = describeRule(game, rule, live.log)
         return (
           <div key={rule.id} role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border-2 border-white bg-cell px-5 py-3">
             <span className="mr-auto">
@@ -946,6 +947,19 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
           </div>
         )
       })}
+
+      {live.shownText && (
+        <div role="status" className="flex flex-wrap items-center gap-3 rounded-xl border border-white px-5 py-3">
+          <span className="mr-auto">В зале во весь экран надпись: «{live.shownText}»</span>
+          <button
+            type="button"
+            onClick={() => commit({ ...live, shownText: null })}
+            className="h-11 rounded-lg bg-white px-5 font-semibold text-black hover:opacity-90"
+          >
+            Убрать из зала
+          </button>
+        </div>
+      )}
 
       {live.shownMedia && (
         <div role="status" className="flex flex-wrap items-center gap-3 rounded-xl border border-white px-5 py-3">
@@ -1000,6 +1014,18 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
         quiet={!!current}
       />
 
+      {rehearsalError && (
+        <div role="alert" className="rounded-xl border-2 border-white bg-cell px-5 py-3 font-semibold">
+          {rehearsalError}
+        </div>
+      )}
+      {partyUnsaved && (
+        <div role="alert" className="rounded-xl border-2 border-white bg-cell px-5 py-3 font-semibold">
+          ⚠ Браузер не даёт сохранить ход партии (закончилось место или в настройках браузера запрещено хранить данные сайтов).
+          Игра идёт, но не закрывайте и не обновляйте эту вкладку — иначе счёт пропадёт. Счёт можно сохранить в «📜 Журнал» → «Сохранить в Excel».
+        </div>
+      )}
+
       {hallStatus === 'waiting-click' && (
         <div role="status" className="rounded-xl border-2 border-white bg-cell px-5 py-3 font-semibold">
           Экран зала ждёт клика: щёлкните по нему мышкой один раз — включится звук и полный экран.
@@ -1042,6 +1068,57 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
               if (game.theme.sounds.enabled) playTimeUp()
             }}
             final={final ? <FinalAnswers game={game} final={final} onMark={finalMark} onReveal={finalReveal} /> : undefined}
+            forAll={
+              isForAll(currentCell.question) ? (
+                <AllAnswers
+                  points={answerPoints(live, null)}
+                  teams={game.teams}
+                  marks={live.marks ?? {}}
+                  onMark={markAll}
+                  onReveal={revealAll}
+                  onClose={closeQuestion}
+                />
+              ) : undefined
+            }
+            catAuction={
+              catNow(live) || auctionNow(live) ? (
+                <CatAuctionHost
+                  game={game}
+                  question={currentCell.question}
+                  turnTeamId={turnTeamId}
+                  answeringTeamId={answeringTeamId}
+                  triedTeamIds={triedTeamIds}
+                  cat={catNow(live)}
+                  auction={auctionNow(live)}
+                  nextTurnTeamName={game.teams.find((t) => t.id === nextTeamId(game, turnTeamId))?.name}
+                  onGive={selectTeam}
+                  onSetBet={setAuctionBet}
+                  onStartAuction={startAuction}
+                  onSelectTeam={selectTeam}
+                  onCorrect={handleCorrect}
+                  onWrong={handleWrong}
+                  onClose={closeQuestion}
+                  pointsOf={(teamId) => answerPoints(live, teamId)}
+                />
+              ) : undefined
+            }
+            points={answerPoints(live, answeringTeamId)}
+            triedLoss={Object.fromEntries(
+              (live.log ?? [])
+                .filter((e) => e.kind === 'wrong' && e.teamId && e.questionId === current.questionId)
+                .map((e) => [e.teamId!, -e.points]),
+            )}
+            hints={
+              hintsOf(currentCell.question).length > 0 && !final ? (
+                <HintsHost
+                  hints={hintsOf(currentCell.question)}
+                  hint={live.hint ?? null}
+                  cost={live.viewOnly ? 0 : (currentCell.question.hintCost ?? 0)}
+                  onShow={showHintInHall}
+                  onHide={hideHintInHall}
+                />
+              ) : undefined
+            }
             branch={
               currentCell.question.tree && live.branch
                 ? {

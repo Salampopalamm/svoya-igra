@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import HallPreview from '../components/HallPreview'
+import HallPreview, { type PreviewStart } from '../components/HallPreview'
 import QuestionEditor from '../components/QuestionEditor'
+import SaveButton from '../components/SaveButton'
 import ThemeEditor from '../components/ThemeEditor'
 import RulesEditor from '../components/RulesEditor'
 import { ruleProblem } from '../rules'
@@ -18,6 +19,7 @@ import {
   removeCategory,
   removeQuestion,
   removeRound,
+  roundStep,
   addRound,
   gameProblems,
   hiddenQuestions,
@@ -29,6 +31,8 @@ import {
   updateRound,
 } from '../game'
 import type { GameProblem } from '../game'
+import { balanceNotes, scaleRound, type BalanceNote } from '../balance'
+import { BalanceCheck, PlayRulesEditor } from '../components/BalanceEditor'
 import { plural } from '../plural'
 import type { Category, Game, Question } from '../types'
 
@@ -58,10 +62,10 @@ function baseNote(question: Question): string | null {
 // Редактор игры: название, категории строками, клик по ячейке открывает редактор вопроса.
 // Правки сохраняются сами.
 export default function EditorApp({ initialGame }: { initialGame: Game }) {
-  const { game, change, saved, dropMedia } = useSavedGame(initialGame)
+  const { game, change, saved, error, retry, flush, dropMedia } = useSavedGame(initialGame)
   const [selectedId, setSelectedId] = useState<string | null>(null) // какой вопрос открыт
   const [roundId, setRoundId] = useState<string | null>(initialGame.rounds[0]?.id ?? null) // какой раунд открыт
-  const [previewing, setPreviewing] = useState(false) // открыт предпросмотр вопроса «как в зале»
+  const [previewing, setPreviewing] = useState<PreviewStart | null>(null) // открыт предпросмотр вопроса «как в зале» (с чего начать)
 
   const round = roundById(game, roundId)
   const isFinal = round.kind === 'final' // финал: каждая категория — тема с одним вопросом
@@ -83,6 +87,17 @@ export default function EditorApp({ initialGame }: { initialGame: Game }) {
     }
     setRoundId(problem.roundId)
     setSelectedId(problem.questionId ?? null)
+  }
+
+  // Совет по балансу: открыть его раунд
+  function showBalanceNote(note: BalanceNote) {
+    if (note.roundId) setRoundId(note.roundId)
+    setSelectedId(null)
+  }
+
+  // Цены всего раунда ×factor (×2 — дороже, ×0.5 — дешевле) вместе с ценой кота и подсказок
+  function scalePrices(roundId: string, factor: number) {
+    change((g) => updateRound(g, roundId, (r) => scaleRound(r, factor)))
   }
 
   function newRound() {
@@ -124,7 +139,7 @@ export default function EditorApp({ initialGame }: { initialGame: Game }) {
   function addCategory() {
     // В финале — тема с одним вопросом; иначе столько же вопросов, сколько в остальных категориях (в пустой игре — 10)
     const size = isFinal ? 1 : gridSizeOf(round)
-    change((g) => updateRound(g, round.id, (r) => ({ ...r, categories: [...r.categories, newCategory(size)] })))
+    change((g) => updateRound(g, round.id, (r) => ({ ...r, categories: [...r.categories, newCategory(size, roundStep(r))] })))
   }
 
   // Готовая сетка: все категории раунда — по size вопросов
@@ -162,7 +177,7 @@ export default function EditorApp({ initialGame }: { initialGame: Game }) {
 
   function addQuestion(c: Category) {
     if (c.questions.length >= MAX_QUESTIONS) return
-    const value = Math.max(0, ...c.questions.map((q) => q.value)) + 100
+    const value = Math.max(0, ...c.questions.map((q) => q.value)) + roundStep(round) // шаг цен раунда: 100, у второго — 200
     const created = newQuestion(value)
     change((g) => updateCategory(g, c.id, (x) => ({ ...x, questions: [...x.questions, created] })))
     setSelectedId(created.id) // сразу открываем, чтобы заполнить
@@ -197,9 +212,7 @@ export default function EditorApp({ initialGame }: { initialGame: Game }) {
           />
         </div>
         <div className="flex items-center gap-4">
-          <span className="text-sm text-muted" aria-live="polite">
-            {saved ? 'Все изменения сохранены' : 'Сохраняю…'}
-          </span>
+          <SaveButton game={game} saved={saved} error={error} onRetry={retry} flush={flush} />
           <a
             href={`#/teams/${encodeURIComponent(game.id)}`}
             className="flex h-11 items-center rounded-lg border border-line px-4 hover:bg-cell"
@@ -224,7 +237,7 @@ export default function EditorApp({ initialGame }: { initialGame: Game }) {
           onMediaRemoved={(id) => dropMedia(id)}
           onDelete={() => deleteQuestion(question)}
           onClose={() => setSelectedId(null)}
-          onPreview={() => setPreviewing(true)}
+          onPreview={(start) => setPreviewing(start ?? {})}
           hiddenQuestions={hiddenQuestions(game).filter((h) => h.id !== question.id)}
           canHide={!isFinal}
         />
@@ -327,10 +340,30 @@ export default function EditorApp({ initialGame }: { initialGame: Game }) {
                   {size}
                 </button>
               ))}
+              {/* Цены всего раунда: второй раунд обычно вдвое дороже первого — так отставшим есть чем догнать */}
+              <span className="ml-3 text-sm text-muted">Цены:</span>
+              <button
+                type="button"
+                onClick={() => scalePrices(round.id, 2)}
+                aria-label="Все цены раунда в два раза дороже"
+                className="h-11 min-w-11 rounded-lg border border-line px-3 text-sm hover:bg-cell"
+              >
+                ×2
+              </button>
+              <button
+                type="button"
+                onClick={() => scalePrices(round.id, 0.5)}
+                disabled={roundStep(round) <= 10}
+                aria-label="Все цены раунда в два раза дешевле"
+                className="h-11 min-w-11 rounded-lg border border-line px-3 text-sm hover:bg-cell disabled:opacity-40"
+              >
+                ÷2
+              </button>
             </div>}
           </div>
 
           <GameCheck game={game} problems={problems} onShow={showProblem} />
+          <BalanceCheck game={game} notes={balanceNotes(game)} onShow={showBalanceNote} onScaleUp={(id) => scalePrices(id, 2)} />
 
           <div className="flex flex-col gap-3">
             {round.categories.map((c, i) => (
@@ -360,6 +393,8 @@ export default function EditorApp({ initialGame }: { initialGame: Game }) {
             + Добавить категорию
           </button>
 
+          <PlayRulesEditor rules={game.playRules} onChange={(playRules) => change((g) => ({ ...g, playRules: Object.keys(playRules).length ? playRules : undefined }))} />
+
           <RulesEditor
             game={game}
             onChange={(update) => change((g) => ({ ...g, rules: update(g.rules) }))}
@@ -377,11 +412,12 @@ export default function EditorApp({ initialGame }: { initialGame: Game }) {
       {previewing && category && question && (
         <HallPreview
           theme={game.theme}
-          gameTitle={game.title}
-          roundTitle={round.title}
-          categoryTitle={category.title}
+          teams={game.teams}
+          players={game.players}
+          start={previewing}
+          onChange={(update) => change((g) => updateQuestion(g, question.id, update))}
           question={question}
-          onClose={() => setPreviewing(false)}
+          onClose={() => setPreviewing(null)}
         />
       )}
     </div>
