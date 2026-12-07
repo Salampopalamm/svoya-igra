@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import HallPreview, { type PreviewStart } from '../components/HallPreview'
 import QuestionEditor from '../components/QuestionEditor'
 import SaveButton from '../components/SaveButton'
@@ -6,6 +6,7 @@ import ThemeEditor from '../components/ThemeEditor'
 import RulesEditor from '../components/RulesEditor'
 import { ruleProblem } from '../rules'
 import { useSavedGame } from '../useSavedGame'
+import { locatePreparation, questionPlace } from '../feedbackPreparation'
 import {
   GRID_SIZES,
   gridSizeOf,
@@ -116,6 +117,13 @@ export default function EditorApp({ initialGame }: { initialGame: Game }) {
   }
   const category = round.categories.find((c) => c.questions.some((q) => q.id === selectedId))
   const question = category?.questions.find((q) => q.id === selectedId)
+  const place = questionPlace(round.title, category?.title ?? 'Сетка вопросов', question?.value)
+  const location = previewing ? `${place} → Предпросмотр` : place
+  const section = `${round.id}:${question?.id ?? ''}:${Boolean(previewing)}`
+  const opened = previewing ? 'Открыт предпросмотр' : question ? 'Открыт вопрос для редактирования' : 'Открыта сетка вопросов'
+  useEffect(() => {
+    locatePreparation(`#/edit/${encodeURIComponent(initialGame.id)}`, section, location, opened)
+  }, [initialGame.id, section, location, opened])
 
   // Тип раунда: обычный или финал. В финале у каждой темы один вопрос — лишние убираем (с подтверждением).
   function setRoundKind(kind: 'standard' | 'final') {

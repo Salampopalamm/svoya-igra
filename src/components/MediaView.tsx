@@ -13,12 +13,13 @@ export type MediaMode = 'host' | 'hall' | 'editor'
 
 export function MediaView({ media, mode, className = '' }: { media: MediaRef; mode: MediaMode; className?: string }) {
   const file = useMediaUrl(media)
-  const { onDiagnostic, onAudioDiagnostic } = useVideoControl()
+  const { video, onDiagnostic, onAudioDiagnostic } = useVideoControl()
+  const { seq, diagnosticAttempt } = video?.mediaId === media.id ? video : {}
   useEffect(() => {
     if (file.status !== 'missing') return
-    if (mode === 'hall' && media.type === 'video') onDiagnostic?.('missing')
-    if (mode === 'host' && media.type === 'audio') onAudioDiagnostic?.('missing')
-  }, [mode, media.id, media.type, file.status, onDiagnostic, onAudioDiagnostic])
+    if (mode === 'hall' && media.type === 'video') onDiagnostic?.('missing', seq === undefined ? undefined : { seq, diagnosticAttempt })
+    if (mode === 'host' && media.type === 'audio') onAudioDiagnostic?.('missing', media.id)
+  }, [mode, media.id, media.type, file.status, seq, diagnosticAttempt, onDiagnostic, onAudioDiagnostic])
 
   if (file.status === 'loading') return <div className={`text-muted ${className}`}>Загрузка файла…</div>
   if (file.status === 'missing') {
@@ -60,10 +61,15 @@ function HostAudio({ media, url, className }: { media: MediaRef; url: string; cl
         {clip && <strong className="text-white"> · фрагмент {clip}</strong>} — звук идёт из этого окна
       </span>
       <audio ref={ref} src={url} controls className="w-full"
-        onCanPlay={onAudioDiagnostic && (() => onAudioDiagnostic('ready'))}
-        onPlaying={onAudioDiagnostic && (() => onAudioDiagnostic('playing'))}
-        onWaiting={onAudioDiagnostic && (() => onAudioDiagnostic('waiting'))}
-        onError={onAudioDiagnostic && (event => onAudioDiagnostic('error', event.currentTarget.error?.code))} />
+        onCanPlay={onAudioDiagnostic && (() => onAudioDiagnostic('ready', media.id))}
+        onPlay={onAudioDiagnostic && (() => onAudioDiagnostic('play', media.id))}
+        onPlaying={onAudioDiagnostic && (() => onAudioDiagnostic('playing', media.id))}
+        onWaiting={onAudioDiagnostic && (() => onAudioDiagnostic('waiting', media.id))}
+        onSeeking={onAudioDiagnostic && (() => onAudioDiagnostic('seeking', media.id))}
+        onSeeked={onAudioDiagnostic && (() => onAudioDiagnostic('seeked', media.id))}
+        onPause={onAudioDiagnostic && (() => onAudioDiagnostic('pause', media.id))}
+        onEnded={onAudioDiagnostic && (() => onAudioDiagnostic('ended', media.id))}
+        onError={onAudioDiagnostic && (event => onAudioDiagnostic('error', media.id, event.currentTarget.error?.code))} />
     </div>
   )
 }
@@ -71,9 +77,9 @@ function HostAudio({ media, url, className }: { media: MediaRef; url: string; cl
 // Видео в зале: без кнопок, слушается пульта
 function HallVideo({ media, url, className }: { media: MediaRef; url: string; className: string }) {
   const ref = useRef<HTMLVideoElement>(null)
-  const { video, onBlocked, freePlay, onDiagnostic } = useVideoControl()
-  const mine = video?.mediaId === media.id ? video : null
-  useFollowVideo(ref, mine, onBlocked, onDiagnostic)
+  const { video, suspended, onBlocked, freePlay, onDiagnostic } = useVideoControl()
+  const mine = video?.mediaId === media.id ? video : undefined
+  useFollowVideo(ref, mine ?? null, { suspended, onBlocked, onDiagnostic })
   useClip(ref, media.clip)
   return (
     <video
@@ -83,10 +89,14 @@ function HallVideo({ media, url, className }: { media: MediaRef; url: string; cl
       playsInline
       preload="auto"
       controls={freePlay}
-      onCanPlay={onDiagnostic && (() => onDiagnostic('ready', mine?.seq))}
-      onPlaying={onDiagnostic && (() => onDiagnostic('playing', mine?.seq))}
-      onWaiting={onDiagnostic && (() => onDiagnostic('waiting', mine?.seq))}
-      onError={onDiagnostic && (event => onDiagnostic('error', mine?.seq, event.currentTarget.error?.code))}
+      onCanPlay={onDiagnostic && (() => onDiagnostic('ready', mine))}
+      onPlaying={onDiagnostic && (() => onDiagnostic('playing', mine))}
+      onWaiting={onDiagnostic && (() => onDiagnostic('waiting', mine))}
+      onSeeking={onDiagnostic && (() => onDiagnostic('seeking', mine))}
+      onSeeked={onDiagnostic && (() => onDiagnostic('seeked', mine))}
+      onPause={onDiagnostic && (() => onDiagnostic('pause', mine))}
+      onEnded={onDiagnostic && (() => onDiagnostic('ended', mine))}
+      onError={onDiagnostic && (event => onDiagnostic('error', mine, event.currentTarget.error?.code))}
       className={`rounded-lg ${className}`}
     />
   )
@@ -95,11 +105,11 @@ function HallVideo({ media, url, className }: { media: MediaRef; url: string; cl
 // Видео на пульте: копия без звука (видно, что сейчас в зале) и управление залом
 function HostVideo({ media, url, className }: { media: MediaRef; url: string; className: string }) {
   const ref = useRef<HTMLVideoElement>(null)
-  const { video, send } = useVideoControl()
+  const { video, send, suspended } = useVideoControl()
   const mine = video?.mediaId === media.id ? video : null
   const playing = mine?.playing ?? false
   const volume = mine?.volume ?? 1
-  useFollowVideo(ref, mine)
+  useFollowVideo(ref, mine, { suspended })
   const now = () => ref.current?.currentTime ?? 0
   // Фрагмент дошёл до конца — останавливаем и зал
   useClip(ref, media.clip, () => send?.(media.id, { playing: false, time: media.clip?.end ?? now() }))

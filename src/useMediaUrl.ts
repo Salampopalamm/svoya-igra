@@ -15,12 +15,11 @@ export function loadMediaUrl(id: string): Promise<string | null> {
   let request = pending.get(id)
   if (!request) {
     request = getMedia(id).then((file) => {
-      pending.delete(id)
       if (!file) return null // не запоминаем: файл могут добавить позже (например, открыв файл игры)
       const url = URL.createObjectURL(file.blob)
       urls.set(id, url)
       return url
-    })
+    }).finally(() => pending.delete(id))
     pending.set(id, request)
   }
   return request

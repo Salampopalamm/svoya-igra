@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { addMediaFile, deleteUnusedMedia, DraftChangedError, finishDraft, getDraft, saveDraft } from '../db'
+import { locatePreparation, notePreparation, preparationMedia } from '../feedbackPreparation'
 import { MAX_QUESTIONS, MAX_TEAMS } from '../game'
 import { canAddPicture, contentMedia, MAX_PICTURES } from '../pictures'
 import { plural } from '../plural'
@@ -37,7 +38,11 @@ export default function WizardApp({ draftId }: { draftId: string }) {
     let active = true
     getDraft(draftId).then(
       (saved) => { if (active) setDraft(saved ?? null) },
-      () => { if (active) setFailed(true) },
+      () => {
+        if (!active) return
+        notePreparation('Не удалось открыть черновик', `#/draft/${encodeURIComponent(draftId)}`)
+        setFailed(true)
+      },
     )
     return () => { active = false }
   }, [draftId])
@@ -63,6 +68,11 @@ function Wizard({ draftId, storedDraft }: { draftId: string; storedDraft: Stored
   const pending = useRef(Promise.resolve(true))
   const busy = action !== null || uploads > 0
   const step = draftStep(draft)
+  const hash = `#/draft/${encodeURIComponent(draftId)}`
+  useEffect(() => {
+    const place = `Шаг ${step + 1} → ${DRAFT_STEPS[step]}`
+    locatePreparation(hash, String(step), place, `Открыт шаг мастера · ${DRAFT_STEPS[step]}`)
+  }, [hash, step])
 
   const persistDraft = useCallback((snapshot: Draft) => {
     const write = pending.current.then(async () => {
@@ -70,6 +80,7 @@ function Wizard({ draftId, storedDraft }: { draftId: string; storedDraft: Stored
       try {
         savedAt.current = await saveDraft(draftId, snapshot, savedAt.current)
       } catch (error) {
+        notePreparation(error instanceof DraftChangedError ? 'Черновик изменён в другой вкладке' : 'Браузер не смог сохранить черновик', hash)
         setDraftError(error instanceof DraftChangedError ? 'changed' : 'storage')
         return false
       }
@@ -80,11 +91,12 @@ function Wizard({ draftId, storedDraft }: { draftId: string; storedDraft: Stored
       lastSaved.current = snapshot
       setSavedDraft(snapshot)
       setDraftError(null)
+      notePreparation('Черновик сохранён', hash)
       return true
     })
     pending.current = write
     return write
-  }, [draftId])
+  }, [draftId, hash])
 
   useEffect(() => {
     if (draft !== lastSaved.current) void persistDraft(draft)
@@ -116,6 +128,7 @@ function Wizard({ draftId, storedDraft }: { draftId: string; storedDraft: Stored
   }
 
   async function create(next: 'play' | 'teams' | 'edit') {
+    notePreparation('Создание игры из черновика', hash)
     setAction('create')
     setActionError(null)
     try {
@@ -124,6 +137,7 @@ function Wizard({ draftId, storedDraft }: { draftId: string; storedDraft: Stored
       await finishDraft(draftId, game, savedAt.current)
       window.location.replace(`#/${next}/${encodeURIComponent(game.id)}`)
     } catch (error) {
+      notePreparation('Не удалось создать игру из черновика', hash)
       if (error instanceof DraftChangedError) setDraftError('changed')
       else setActionError('Не получилось создать игру. Попробуйте ещё раз.')
     } finally {
@@ -377,12 +391,13 @@ function QuestionsStep({ draft, setDraft, busy, onUploadChange }: {
   // Обычный текст в одно поле вставляется как обычно.
   useEffect(() => {
     function onPaste(e: ClipboardEvent) {
-      if (busy) return
+      if (busy || e.defaultPrevented || (e.target instanceof Element && e.target.closest('[data-feedback]'))) return
       const text = e.clipboardData?.getData('text/plain') ?? ''
       if (!text.includes('\t') && !text.trim().includes('\n')) return
       const pasted = parseTable(text)
       if (pasted.length === 0) return
       e.preventDefault()
+      notePreparation(`Вставлена таблица · строк: ${pasted.length}`)
       // Таблица ещё пустая — заменяем её целиком, иначе дописываем в конец
       setRows((rs) => (rs.every(isRowEmpty) ? pasted : [...rs.filter((r) => !isRowEmpty(r)), ...pasted]))
     }
@@ -419,13 +434,19 @@ function QuestionsStep({ draft, setDraft, busy, onUploadChange }: {
   // У строки уже есть картинка: новые картинки встают рядом (до 8 на слайде, как в редакторе).
   async function attach(row: Row, files: File[]) {
     if (files.length === 0) return
+    const hash = window.location.hash
+    const kind = preparationMedia(files[0].type)
+    notePreparation(`Добавление к вопросу · ${kind}`, hash)
     setError(null)
     onUploadChange(true)
     try {
       let media = row.media
       let rest = files
       if (media) {
-        if (!canAddPicture(row)) return
+        if (!canAddPicture(row)) {
+          notePreparation('Добавление отменено · строка не принимает ещё один файл', hash)
+          return
+        }
       } else {
         media = await addMediaFile(files[0])
         rest = files.slice(1)
@@ -437,7 +458,9 @@ function QuestionsStep({ draft, setDraft, busy, onUploadChange }: {
       const more = [...(row.more ?? [])]
       for (const f of pictures.slice(0, Math.max(0, room))) more.push(await addMediaFile(f))
       changeRow(row.id, { media, more: more.length > 0 ? more : undefined })
+      notePreparation(`Файл добавлен к вопросу · ${kind}`, hash)
     } catch (e) {
+      notePreparation(`Не удалось добавить файл к вопросу · ${kind}`, hash)
       setError(e instanceof Error ? e.message : 'Не получилось сохранить файл.')
     } finally {
       onUploadChange(false)

@@ -1,6 +1,6 @@
 import { APP_KEY, IS_DEV_SITE } from '../site'
 import { observeHost, releaseHostTrace, timerExpired } from '../feedbackTrace'
-import { HallDiagnostics, registerHallDiagnostics } from '../feedbackDiagnostics'
+import { HallDiagnostics, mediaClock, registerHallDiagnostics } from '../feedbackDiagnostics'
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import Board from '../components/Board'
 import SizeSliders from '../components/SizeSliders'
@@ -40,7 +40,7 @@ import type { Game, PlaceTarget, Placement, Question, Rule, Theme } from '../typ
 import { clampSize, FONTS, hallSizes, TONES } from '../theme'
 import { quickHostControls, usePinnedControls, type ControlId } from '../hostControls'
 import { hostKey, typingInField } from '../hostKeys'
-import { usePreload } from '../preload'
+import { usePreload, type MediaProblem } from '../preload'
 import { isForAll } from '../special'
 import CatAuctionHost from '../components/CatAuctionHost'
 import HintsHost from '../components/HintsHost'
@@ -88,7 +88,7 @@ const HISTORY_LIMIT = 50
 
 function sendHallState(channel: BroadcastChannel | null, state: LiveState, diagnostics?: HallDiagnostics) {
   if (!channel) return
-  const diagnostic = diagnostics?.sent(state.video, Date.now())
+  const diagnostic = diagnostics?.sent(state.video, mediaClock())
   channel.postMessage({ type: 'state', state, ...(diagnostic && { diagnostic }) } satisfies Message)
 }
 
@@ -120,7 +120,7 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
   const [previewMode, setPreviewMode] = useState(false) // только на пульте
   const [preview, setPreview] = useState<CellRef | null>(null) // только на пульте
   const [hallStatus, setHallStatus] = useState<HallStatus | null>(null) // null — зал ещё не отзывался
-  const [hallMedia, setHallMedia] = useState<{ done: number; total: number } | null>(null) // файлы, загруженные в зале
+  const [hallMediaProblems, setHallMediaProblems] = useState<MediaProblem[] | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false) // открыта панель настроек (⚙)
   const settingsButton = useRef<HTMLButtonElement>(null)
   const [howToOpen, setHowToOpen] = useState(false) // открыта памятка «Как провести игру»
@@ -131,8 +131,8 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
   const channelRef = useRef<BroadcastChannel | null>(null)
   const liveRef = useRef(live)
   const [diagnostics] = useState(() => IS_DEV_SITE ? new HallDiagnostics(crypto.randomUUID()) : undefined)
-  const reportAudio = useCallback<NonNullable<VideoControl['onAudioDiagnostic']>>((signal, code) => {
-    diagnostics?.audio(signal, Date.now(), code)
+  const reportAudio = useCallback<NonNullable<VideoControl['onAudioDiagnostic']>>((signal, mediaId, code) => {
+    diagnostics?.audio(signal, mediaClock(), code, mediaId)
   }, [diagnostics])
   const traceBoundary = useRef('')
   useEffect(() => {
@@ -160,13 +160,14 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
       if (e.data.type === 'hello') sendHallState(channel, liveRef.current, diagnostics)
       if (e.data.type === 'hall') {
         setHallStatus(e.data.status)
+        if (e.data.status === 'closed') setHallMediaProblems(null)
         diagnostics?.updateStatus(e.data.status)
       }
-      if (e.data.type === 'hall-media') {
-        setHallMedia({ done: e.data.done, total: e.data.total })
+      if (e.data.type === 'hall-media' && (!e.data.gameId || e.data.gameId === liveRef.current.game.id)) {
+        setHallMediaProblems(e.data.problems ?? null)
         diagnostics?.updateFiles(e.data)
       }
-      if (e.data.type === 'hall-diagnostic') diagnostics?.accept(e.data.report, Date.now())
+      if (e.data.type === 'hall-diagnostic') diagnostics?.accept(e.data.report, mediaClock())
       if (e.data.type === 'hall-action') hallActionRef.current(e.data.action)
       // Второй пульт: отзываемся, чтобы и он знал о нас, и показываем предупреждение
       if (e.data.type === 'host' && e.data.instance !== instance) {
@@ -372,15 +373,22 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
 
   // Команда видео в зале: играть / стоять, с какой секунды, громкость. Не отменяется через Ctrl+Z.
   function sendVideo(mediaId: string, command: VideoCommand) {
+    const newCommand = command.playing !== undefined || command.time !== undefined
+    // Метка нажатия ставится до обновления состояния. Громкость не запускает новый замер.
+    const diagnosticAttempt = !screenHidden && newCommand && command.playing !== false
+      ? diagnostics?.startVideo(mediaClock(), command.playing ? 'start' : 'seek')
+      : undefined
     setLive((s) => {
       const prev = s.video?.mediaId === mediaId ? s.video : null
+      const attempt = newCommand ? diagnosticAttempt : prev?.diagnosticAttempt
       const video = {
         mediaId,
         playing: command.playing ?? prev?.playing ?? false,
         time: command.time ?? prev?.time ?? 0,
         volume: command.volume ?? prev?.volume ?? 1,
         // Громкость меняется без перемотки — для неё номер команды не растёт
-        seq: (s.video?.seq ?? 0) + (command.playing !== undefined || command.time !== undefined ? 1 : 0),
+        seq: (s.video?.seq ?? 0) + (newCommand ? 1 : 0),
+        ...(attempt === undefined ? {} : { diagnosticAttempt: attempt }),
       }
       return { ...s, video }
     })
@@ -1043,9 +1051,8 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
 
       <MediaStatus
         own={media}
-        hall={hallStatus && hallStatus !== 'closed' ? hallMedia : null}
+        hall={hallStatus && hallStatus !== 'closed' ? hallMediaProblems : null}
         gameId={game.id}
-        quiet={!!current}
       />
 
       {rehearsalError && (
@@ -1073,7 +1080,7 @@ export default function HostApp({ initialGame }: { initialGame: Game }) {
           onClose={() => setPreview(null)}
         />
       ) : current && currentCell.category && currentCell.question ? (
-        <VideoContext.Provider value={{ video: live.video, send: sendVideo, onAudioDiagnostic: diagnostics ? reportAudio : undefined }}>
+        <VideoContext.Provider value={{ video: live.video, suspended: screenHidden, send: sendVideo, onAudioDiagnostic: diagnostics ? reportAudio : undefined }}>
           <QuestionView
             categoryTitle={final ? `Финал · ${currentCell.category.title}` : currentCell.category.title}
             question={currentCell.question}

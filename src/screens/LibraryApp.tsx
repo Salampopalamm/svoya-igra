@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { locatePreparation, notePreparation } from '../feedbackPreparation'
 import {
   deleteDraft,
   deleteGame,
@@ -138,6 +139,11 @@ export default function LibraryApp() {
   // Открыть файл игры или черновика (.zip) либо пакет SIGame (.siq)
   async function openFile(file: File | undefined) {
     if (!file) return
+    const hash = window.location.hash
+    const extension = file.name.toLowerCase().split('.').at(-1)
+    const format = extension === 'siq' ? 'Пакет SIGame' : extension === 'zip' ? 'Архив ZIP' : 'Другой формат'
+    locatePreparation(hash, 'import', 'Открыть файл игры', 'Открыт импорт')
+    notePreparation(`Начат импорт · ${format}`, hash)
     setMessage(null)
     // Файл открывается целиком в памяти: большой — открываем всё равно, но предупреждаем, что это долго
     const big = file.size > BIG_ZIP
@@ -146,11 +152,13 @@ export default function LibraryApp() {
     try {
       const opened = await importGame(file, (done, total) => setBusy(`${opening} Файлы: ${done} из ${total}.`))
       if ('draft' in opened) {
+        notePreparation('Черновик добавлен в «Мои игры»', hash)
         setMessage({ text: `Черновик «${opened.draft.title.trim() || 'Игра без названия'}» добавлен.` })
         reload()
         return
       }
       const { game, notes } = opened
+      notePreparation(notes.length ? `Игра добавлена · замечаний при импорте: ${notes.length}` : 'Игра добавлена', hash)
       const siq = file.name.toLowerCase().endsWith('.siq')
       setMessage({
         text: siq
@@ -160,6 +168,7 @@ export default function LibraryApp() {
       })
       reload()
     } catch (e) {
+      notePreparation('Импорт не завершился', hash)
       const text = e instanceof Error ? e.message : 'Не получилось открыть файл.'
       setMessage({ text: big ? `${text} Файл очень большой — попробуйте на компьютере помощнее или закройте другие вкладки.` : text, error: true })
     } finally {

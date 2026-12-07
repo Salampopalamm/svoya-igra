@@ -6,6 +6,7 @@ it('показывает содержимое памятки в окне с за
   const html = renderToStaticMarkup(<TesterGuide />)
   expect(html).toContain('Памятка тестировщика «Своя игра»</h2>')
   expect(html).toContain('Проверить исправление</h3>')
+  expect(html).toContain('Приложить тестовую игру</h3>')
   expect(html).toContain('<ol')
   expect(html).toContain('<ul')
   expect(html).toContain('<strong>«Запомнить момент»</strong>')

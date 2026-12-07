@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { deleteMediaIfUnused, getGame, onGameSavedElsewhere, saveGame } from './db'
 import { storageErrorText } from './storageError'
+import { notePreparation } from './feedbackPreparation'
 import type { Game } from './types'
 
 // Игра, которая сама сохраняется в хранилище после каждой правки (для редактора и экрана команд).
@@ -29,6 +30,7 @@ export function useSavedGame(initialGame: Game) {
 
   useEffect(() => {
     if (game === fromStorage.current) return // ничего не меняли или только что взяли из хранилища
+    const hash = window.location.hash
     let cancelled = false
     const write = saveGame(game).then(
       async () => {
@@ -36,10 +38,14 @@ export function useSavedGame(initialGame: Game) {
         if (cancelled) return
         setSaved(true)
         setError(null)
+        notePreparation('Правки игры сохранены', hash)
       },
       (e: unknown) => {
         console.error('Игра не сохранилась', e)
-        if (!cancelled) setError(storageErrorText(e))
+        if (!cancelled) {
+          setError(storageErrorText(e))
+          notePreparation('Браузер не смог сохранить правки игры', hash)
+        }
       },
     )
     pending.current = write

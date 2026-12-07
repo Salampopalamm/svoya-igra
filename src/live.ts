@@ -1,6 +1,7 @@
 import { APP_KEY } from './site'
 import type { HallDiagnostic, HallStamp } from './feedbackDiagnostics'
 import type { GameProgress } from './game'
+import type { MediaProblem } from './preload'
 import type { LogEntry } from './log'
 import type { BranchState } from './tree'
 import type { AuctionState, CatState } from './catAuction'
@@ -56,6 +57,7 @@ export type FinalState = {
 // Видео в зале. Со звуком оно играет в окне зала, на пульте — его копия без звука.
 // seq растёт с каждой командой ведущего: зал по нему понимает, что пора перемотать и запустить / остановить.
 export type VideoState = {
+  diagnosticAttempt?: number // номер замера запуска или перемотки на DEV
   mediaId: string // какой ролик (остальные стоят)
   playing: boolean
   time: number // с какой секунды играть или где стоять
@@ -103,7 +105,7 @@ export type Message =
   | { type: 'state'; state: LiveState; diagnostic?: HallStamp } // пульт → зал, номер отправки только на DEV
   | { type: 'hello' } // зал → пульт: «пришли состояние»
   | { type: 'hall'; status: HallStatus } // зал → пульт: ждёт клика / готов (звук разрешён) / закрыт
-  | { type: 'hall-media'; done: number; total: number; broken?: number } // зал → пульт: сколько файлов игры проверено
+  | { type: 'hall-media'; gameId?: string; done: number; total: number; broken?: number; problems?: MediaProblem[] } // зал → пульт: результат проверки файлов
   | { type: 'hall-diagnostic'; report: HallDiagnostic } // DEV: подтверждение получения состояния и события видео
   | { type: 'hall-action'; action: HallAction } // зал → пульт: ведущий нажал мышью на экране зала
   | { type: 'host'; instance: string; reply?: boolean } // пульт → пультам: «я открыт» (два пульта сразу — предупреждение)

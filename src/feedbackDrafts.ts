@@ -2,8 +2,17 @@ import Dexie, { type EntityTable } from 'dexie'
 import { APP_KEY, BUILD_VERSION, feedbackScreen, issueUrl, type IssueTemplate } from './site'
 import { hostTrace, type MomentTrace } from './feedbackTrace'
 import { hallDiagnosticsAt, readLastFailure } from './feedbackDiagnostics'
+import { preparationAt } from './feedbackPreparation'
 
-export type ReportTopic = 'question' | 'hall' | 'media' | 'failure' | 'none'
+export type ReportTopic = 'question' | 'hall' | 'media' | 'preparation' | 'failure' | 'none'
+
+export const BUG_AREAS = {
+  score: { label: 'Счёт и правила', topic: 'question', hint: 'Приложи журнал вопроса и укажи, какой результат ожидал.' },
+  hall: { label: 'Зал и внешний вид', topic: 'hall', hint: 'Для проблем с видом пригодится снимок окна зала и его размер.' },
+  media: { label: 'Видео и звук', topic: 'media', hint: 'Опиши, что было видно или слышно. Сайт сам добавит замеры воспроизведения.' },
+  preparation: { label: 'Редактор, мастер и импорт', topic: 'preparation', hint: 'Приложи журнал подготовки. Если проблема зависит от файла, укажи его формат.' },
+} as const
+export type BugArea = keyof typeof BUG_AREAS
 
 export type FeedbackDraft = MomentTrace & {
   id: string
@@ -17,8 +26,9 @@ export type FeedbackDraft = MomentTrace & {
   status: 'draft' | 'opened' | 'sent'
   issue: string
   viewport: string
+  area?: BugArea
   topic?: ReportTopic
-  diagnostics?: { hall?: string; media?: string; failure?: string }
+  diagnostics?: Partial<Record<Exclude<ReportTopic, 'question' | 'none'>, string>>
 }
 export const RECHECK_URL = 'https://github.com/Salampopalamm/svoya-igra/issues?q=' +
   encodeURIComponent('is:issue is:open label:проверить')
@@ -50,17 +60,19 @@ export function captureMoment(hash: string): FeedbackDraft {
   const trace = hostTrace(hash)?.capture()
   const hall = hallDiagnosticsAt(hash)
   const failure = readLastFailure()
+  const preparation = preparationAt(hash)
   return {
     id: crypto.randomUUID(), at: Date.now(), version: BUILD_VERSION, screen: feedbackScreen(hash),
     note: '', element: '', hall: false, wider: false, status: 'draft', issue: '',
     viewport: `${window.innerWidth} × ${window.innerHeight}`,
     report: trace?.report ?? '', previous: trace?.previous ?? '',
-    diagnostics: { ...hall, failure },
+    place: trace?.place ?? preparation.place,
+    diagnostics: { ...hall, failure, preparation: preparation.report },
   }
 }
 
 export function draftContext(d: FeedbackDraft) {
-  return [d.hall ? 'Экран зала (отмечено с пульта)' : d.screen, d.element,
+  return [d.hall ? 'Экран зала (отмечено с пульта)' : d.screen, d.place, d.element,
     !d.hall && d.viewport].filter(Boolean).join(' · ')
 }
 
@@ -75,10 +87,30 @@ export function analysisReport(d: FeedbackDraft) {
     d.note && `Заметка: ${d.note}`, reportText(d)].filter(Boolean).join('\n\n')
 }
 
+export function topicForArea(d: FeedbackDraft, area: BugArea): ReportTopic {
+  const { topic } = BUG_AREAS[area]
+  if (topic === 'question') return d.report ? topic : 'none'
+  return d.diagnostics?.[topic] ? topic : 'none'
+}
+
+const FORMS = {
+  'bug.yml': { field: 'actual', prefix: 'Баг' },
+  'improvement.yml': { field: 'change', prefix: 'Доработка' },
+  'idea.yml': { field: 'feedback', prefix: 'Идея' },
+}
+
 export function formLink(d: FeedbackDraft, template: IssueTemplate) {
-  const url = new URL(issueUrl(template, d.version, draftContext(d)))
-  const field = { 'bug.yml': 'actual', 'improvement.yml': 'change', 'idea.yml': 'feedback' }[template]
-  if (d.note) url.searchParams.set(field, d.note)
+  const area = template === 'bug.yml' && d.area ? BUG_AREAS[d.area].label : ''
+  const context = [draftContext(d), area].filter(Boolean).join(' · ')
+  const url = new URL(issueUrl(template, d.version, context))
+  const { field, prefix } = FORMS[template]
+  const note = d.note.trim()
+  if (note) {
+    url.searchParams.set(field, note)
+    const firstLine = note.split(/\r?\n/, 1)[0].replace(/^\[(Баг|Доработка|Идея)\]\s*/i, '').trim()
+    const title = Array.from(firstLine)
+    if (title.length) url.searchParams.set('title', `[${prefix}] ${title.slice(0, 100).join('')}${title.length > 100 ? '…' : ''}`)
+  }
   const report = template === 'bug.yml' ? reportText(d) : ''
   if (report) url.searchParams.set('trace', report)
   // Длинный журнал остаётся целиком в черновике: его можно скопировать или приложить файлом.

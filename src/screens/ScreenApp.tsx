@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { setHallStamp, type HallStamp, type MediaSignal } from '../feedbackDiagnostics'
+import { mediaClock, setHallStamp, type HallStamp } from '../feedbackDiagnostics'
 import { IS_DEV_SITE } from '../site'
 import Board from '../components/Board'
 import ScreenQuestion from '../components/ScreenQuestion'
@@ -18,7 +18,7 @@ import { formatPoints, stepById, type BranchState } from '../tree'
 import type { QuestionTree } from '../types'
 import { roundById } from '../game'
 import { CHANNEL, hallMouseOn, type HallAction, type HallStatus, type LiveState, type Message } from '../live'
-import { usePreload } from '../preload'
+import { usePreload, type PreloadProgress } from '../preload'
 import { specialTitle } from '../special'
 import { answerOrder } from '../catAuction'
 import { answerPoints, auctionNow, catNow } from '../play'
@@ -26,24 +26,38 @@ import CatAuctionScreen from '../components/CatAuctionScreen'
 import HintPopup from '../components/HintPopup'
 import { hintsOf } from '../hints'
 import type { Theme } from '../types'
-import { VideoContext } from '../videoControl'
+import { VideoContext, type VideoControl } from '../videoControl'
 
 // По залу уже щёлкнули (звук разрешён). Помним и после сбоя: зал перезапускается без заставки.
 let startedBefore = false
 const hallViewport = () => ({ width: window.innerWidth, height: window.innerHeight })
+
+function reportMedia(channel: BroadcastChannel | null, gameId: string | undefined, media: PreloadProgress | null) {
+  if (!gameId || !media) return
+  channel?.postMessage({
+    type: 'hall-media',
+    gameId,
+    done: media.done,
+    total: media.total,
+    broken: media.broken.length,
+    problems: media.broken,
+  } satisfies Message)
+}
 
 // Экран зала: только показывает то, что прислал пульт. Ответ виден, лишь когда ведущий его открыл.
 export default function ScreenApp() {
   const [live, setLive] = useState<LiveState | null>(null)
   // Браузер разрешает звук только после клика по окну — поэтому сначала заставка «Нажмите, чтобы начать»
   const [started, setStarted] = useState(startedBefore)
+  const [hallId] = useState(() => IS_DEV_SITE ? crypto.randomUUID() : undefined)
   const [barDown, setBarDown] = useState(false) // плашку «Растянуть» можно опустить вниз, чтобы не закрывала шапку
   const channelRef = useRef<BroadcastChannel | null>(null)
   const stampRef = useRef<HallStamp>(undefined)
   const startedRef = useRef(started)
-  // Файлы игры загружаем заранее, ещё на заставке; сколько готово — сообщаем пульту
-  const media = usePreload(live?.game)
-  const mediaRef = useRef(media)
+  // Файлы игры проверяем заранее, ещё на заставке, и сообщаем пульту о проблемах.
+  const media = usePreload(live?.game, 'hall')
+  const gameId = live?.game.id
+  const mediaRef = useRef({ gameId, media })
 
   useEffect(() => {
     const channel = new BroadcastChannel(CHANNEL)
@@ -58,13 +72,12 @@ export default function ScreenApp() {
         stampRef.current = stamp
         setHallStamp(stamp)
         if (stamp) channel.postMessage({ type: 'hall-diagnostic', report: {
-          kind: 'received', stamp, viewport: hallViewport(),
+          kind: 'received', stamp, viewport: hallViewport(), hall: hallId, at: mediaClock(),
         } } satisfies Message)
       }
       report(startedRef.current ? 'ready' : 'waiting-click') // пульт мог открыться позже зала — напоминаем о себе
-      const m = mediaRef.current
-      if (m) channel.postMessage({ type: 'hall-media', done: m.done, total: m.total,
-        ...(IS_DEV_SITE && { broken: m.broken.length }) } satisfies Message)
+      const currentMedia = mediaRef.current
+      reportMedia(channel, currentMedia.gameId, currentMedia.media)
     }
     channel.postMessage({ type: 'hello' } satisfies Message) // попросить у пульта текущее состояние
     const onClose = () => report('closed')
@@ -82,20 +95,20 @@ export default function ScreenApp() {
       channel.close()
       channelRef.current = null
     }
-  }, [])
+  }, [hallId])
 
   useEffect(() => {
-    mediaRef.current = media
-    if (media) channelRef.current?.postMessage({ type: 'hall-media', done: media.done, total: media.total,
-      ...(IS_DEV_SITE && { broken: media.broken.length }) } satisfies Message)
-  }, [media])
+    mediaRef.current = { gameId, media }
+    reportMedia(channelRef.current, gameId, media)
+  }, [gameId, media])
 
-  const reportVideo = useCallback((signal: MediaSignal, seq?: number, code?: number) => {
+  const reportVideo = useCallback<NonNullable<VideoControl['onDiagnostic']>>((signal, command, code) => {
     const stamp = stampRef.current
     if (stamp) channelRef.current?.postMessage({ type: 'hall-diagnostic', report: {
-      kind: 'media', stamp, signal, seq, code,
+      kind: 'media', stamp, signal, seq: command?.seq, code,
+      attempt: command?.diagnosticAttempt, hall: hallId, at: mediaClock(),
     } } satisfies Message)
-  }, [])
+  }, [hallId])
 
   function start() {
     setStarted(true)
@@ -140,15 +153,6 @@ export default function ScreenApp() {
   }
 
   const { game, current, slideIndex, showAnswer, answeringTeamId, screenHidden } = live
-
-  // Заставка: ведущий скрыл экран
-  if (screenHidden) {
-    return (
-      <HallFrame theme={game.theme} className="anim-appear flex flex-col items-center justify-center gap-6">
-        <Splash theme={game.theme} title={game.title} />
-      </HallFrame>
-    )
-  }
 
   const round = roundById(game, live.roundId)
   const category = current ? round.categories.find((c) => c.id === current.categoryId) : undefined
@@ -217,7 +221,10 @@ export default function ScreenApp() {
     category && question && intro ? (
       <CatAuctionScreen game={game} category={category} question={question} turnTeamId={live.turnTeamId} auction={auctionState} />
     ) : category && question ? (
-      <VideoContext.Provider value={{ video: live.video ?? null, onBlocked: soundBlocked, onDiagnostic: IS_DEV_SITE ? reportVideo : undefined }}>
+      <VideoContext.Provider value={{
+        video: live.video ?? null, suspended: screenHidden, onBlocked: soundBlocked,
+        onDiagnostic: IS_DEV_SITE ? reportVideo : undefined,
+      }}>
         <ScreenQuestion
           title={final ? `Финал · ${category.title}` : (questionTitle ?? undefined)}
           question={question}
@@ -267,7 +274,8 @@ export default function ScreenApp() {
           : null
       }
     >
-      <HallFrame theme={game.theme} className="flex flex-col gap-6 px-12 py-10">
+      {/* Скрытый плеер остаётся в том же месте: пауза сохраняет позицию до показа зала. */}
+      <HallFrame theme={game.theme} className={screenHidden ? 'hidden' : 'flex flex-col gap-6 px-12 py-10'}>
         {/* Подсказка к вопросу: всплывает поверх вопроса, пока ведущий её не уберёт */}
         {question && !intro && openHint && <HintPopup hint={openHint} index={live.hint!.open!} />}
         {/* Правило «ЕСЛИ → ТО» показало надпись: во весь экран поверх табло, пока ведущий не уберёт */}
@@ -282,7 +290,7 @@ export default function ScreenApp() {
             <VideoContext.Provider
               value={{
                 video: { mediaId: live.shownMedia.id, playing: true, time: 0, volume: 1, seq: 1 },
-                onBlocked: soundBlocked, onDiagnostic: IS_DEV_SITE ? reportVideo : undefined,
+                suspended: screenHidden, onBlocked: soundBlocked, onDiagnostic: IS_DEV_SITE ? reportVideo : undefined,
               }}
             >
               <MediaView media={live.shownMedia} mode="hall" className="max-h-full max-w-full" />
@@ -396,6 +404,11 @@ export default function ScreenApp() {
           </>
         )}
       </HallFrame>
+      {screenHidden && (
+        <HallFrame theme={game.theme} className="anim-appear flex flex-col items-center justify-center gap-6">
+          <Splash theme={game.theme} title={game.title} />
+        </HallFrame>
+      )}
     </ResizeContext.Provider>
   )
 }

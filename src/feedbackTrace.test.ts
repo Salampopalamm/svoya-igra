@@ -38,6 +38,12 @@ describe('журнал момента', () => {
     expect(trace.capture().report).not.toContain('300')
     expect(trace.fullText()).toContain(saved.report)
   })
+  it('помнит место сбоя и номер слайда после закрытия вопроса', () => {
+    const { trace, record, opened, a } = setup()
+    const secondSlide = record(goToSlide(opened, 1))
+    record(answerCorrect(secondSlide, a.id))
+    expect(trace.capture().place).toBe('Раунд → География → 300 → Слайд 2')
+  })
   it('повторное открытие сыгранной ячейки начинает другой раздел', () => {
     const { trace, record, opened, a, cell } = setup()
     const end = record(answerCorrect(opened, a.id))

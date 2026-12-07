@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { liveQuery } from 'dexie'
 import { BUILD_VERSION, type IssueTemplate } from '../site'
-import { analysisReport, captureMoment, downloadFile, draftContext, drafts, formLink, RECHECK_URL, removeDraft, reportText, writeDraft, type FeedbackDraft, type ReportTopic } from '../feedbackDrafts'
+import {
+  analysisReport, BUG_AREAS, captureMoment, downloadFile, draftContext, drafts, formLink,
+  RECHECK_URL, removeDraft, reportText, topicForArea, writeDraft, type BugArea, type FeedbackDraft, type ReportTopic,
+} from '../feedbackDrafts'
 import { hostTrace } from '../feedbackTrace'
 import FeedbackImage from './FeedbackImage'
 import TesterGuide from './TesterGuide'
@@ -82,7 +85,7 @@ function Feedback({ hash }: { hash: string }) {
   }
 
   function close() {
-    if (!draft || (!base.current && !draft.note && !draft.element && !draft.hall)) { setMode('closed'); return }
+    if (!draft || (!base.current && !draft.note && !draft.element && !draft.hall && !draft.area && !draft.topic)) { setMode('closed'); return }
     void act(async () => { await save(draft); setMode('closed') })
   }
   const closeRef = useRef(close)
@@ -144,14 +147,25 @@ function Feedback({ hash }: { hash: string }) {
             setRect(undefined)
             setMode('pick')
           }}>{draft.element ? 'Выбрать другой элемент' : 'Указать элемент на экране'}</button>}
-          {(draft.report || draft.diagnostics?.hall || draft.diagnostics?.media || draft.diagnostics?.failure) && <details className="my-2">
+          <details className="my-2">
             <summary className="min-h-11 cursor-pointer py-2">Журнал и диагностика</summary>
+            <label className="mb-2 block text-sm">Тип проблемы
+              <select value={draft.area ?? ''} onChange={event => {
+                const area = event.target.value as BugArea | ''
+                change(area ? { area, topic: topicForArea(draft, area) } : { area: undefined, topic: undefined })
+              }} className="mt-1 block min-h-11 w-full rounded border border-line bg-cell p-2">
+                <option value="">Не выбрано</option>
+                {(Object.keys(BUG_AREAS) as BugArea[]).map(area => <option key={area} value={area}>{BUG_AREAS[area].label}</option>)}
+              </select>
+            </label>
+            {draft.area && <p className="mb-2 text-sm text-muted">{BUG_AREAS[draft.area].hint}</p>}
             <label className="block text-sm">Что приложить к багу
               <select value={draft.topic ?? (draft.report ? 'question' : 'none')} onChange={event => change({ topic: event.target.value as ReportTopic })}
                 className="mt-1 block min-h-11 w-full rounded border border-line bg-cell p-2">
                 {draft.report && <option value="question">Журнал вопроса</option>}
                 {draft.diagnostics?.hall && <option value="hall">Связь с залом и размер окна</option>}
                 {draft.diagnostics?.media && <option value="media">Видео и звук</option>}
+                {draft.diagnostics?.preparation && <option value="preparation">Журнал подготовки игры</option>}
                 {draft.diagnostics?.failure && <option value="failure">Последний сбой сайта</option>}
                 <option value="none">Без диагностики</option>
               </select>
@@ -165,7 +179,7 @@ function Feedback({ hash }: { hash: string }) {
               catch { setError('Браузер не разрешил копирование. Можно скачать отчёт.') }
             }}>{copied ? 'Отчёт скопирован' : 'Скопировать для разбора'}</button>
             <button type="button" className={BUTTON} onClick={() => downloadFile(new Blob([analysisReport(draft)], { type: 'text/plain;charset=utf-8' }), 'отчёт-о-замечании.txt')}>Скачать отчёт</button>
-          </details>}
+          </details>
           <FeedbackImage key={draft.id} id={draft.id} onError={setError} save={async blob => {
             setBusy(true)
             try { await save(draft, blob) }
@@ -199,7 +213,7 @@ function Feedback({ hash }: { hash: string }) {
             {list.map(d => <div key={d.id} className="flex items-center justify-between gap-1 border-t border-line">
               <button type="button" className="min-h-11 min-w-0 flex-1 py-2 text-left text-sm" onClick={() => void act(async () => {
                 if (d.id === draft.id) return
-                if (base.current || draft.note || draft.element) await save(draft)
+                if (base.current || draft.note || draft.element || draft.hall || draft.area || draft.topic) await save(draft)
                 base.current = d; setDraft(d); setArchived(true); setCopied(false)
                 dialog.current?.scrollTo({ top: 0 })
               })}>

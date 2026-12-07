@@ -3,9 +3,10 @@ import { formatTime, type LiveState } from './live'
 import { KIND_NAMES } from './log'
 import { APP_KEY } from './site'
 import { specialParts } from './special'
+import { questionPlace } from './feedbackPreparation'
 
-type Section = { title: string; lines: string[]; roundId: string | null; openId: string | null }
-export type MomentTrace = { report: string; previous: string }
+type Section = { title: string; lines: string[]; roundId: string | null; openId: string | null; place?: string }
+export type MomentTrace = { report: string; previous: string; place?: string }
 
 function heading(s: LiveState) {
   const round = roundById(s.game, s.roundId)
@@ -43,7 +44,15 @@ export class FeedbackTrace {
       this.sections.push({ title: heading(next), lines: [], roundId: next.roundId, openId: null })
       if (this.sections.length > 200) this.sections.shift()
     }
-    this.sections.at(-1)!.openId = next.current?.questionId ?? null
+    const section = this.sections.at(-1)!
+    section.openId = next.current?.questionId ?? null
+    if (next.current || !section.place) {
+      const round = roundById(next.game, next.roundId)
+      const category = round?.categories.find(c => c.id === next.current?.categoryId)
+      const question = category?.questions.find(q => q.id === next.current?.questionId)
+      section.place = round && (question ? questionPlace(round.title, category?.title, question.value,
+        next.branch ? undefined : next.slideIndex) : questionPlace(round.title, 'Табло'))
+    }
     const lines: string[] = []
     if (boundary) lines.push(boundary)
     if (!old) lines.push(next.current ? 'Пульт открыт на вопросе' : 'Пульт открыт на табло')
@@ -107,7 +116,8 @@ export class FeedbackTrace {
   }
 
   capture(): MomentTrace {
-    return { report: asText(this.sections.at(-1)), previous: asText(this.sections.at(-2)) }
+    const latest = this.sections.at(-1)
+    return { report: asText(latest), previous: asText(this.sections.at(-2)), place: latest?.place }
   }
 
   fullText() { return this.sections.map(asText).join('\n\n') }
@@ -122,7 +132,7 @@ export function observeHost(s: LiveState, boundary?: string) {
     let trace = new FeedbackTrace()
     try {
       const sections: unknown = JSON.parse(sessionStorage.getItem(key(s.game.id)) ?? '[]')
-      if (Array.isArray(sections) && sections.every(v => typeof v?.title === 'string' &&
+      if (Array.isArray(sections) && sections.every(v => typeof v?.title === 'string' && (v.place == null || typeof v.place === 'string') &&
         Array.isArray(v.lines) && v.lines.every((l: unknown) => typeof l === 'string'))) trace = new FeedbackTrace(sections.slice(-200))
     } catch { /* Партия работает и при недоступном хранилище. */ }
     active = { gameId: s.game.id, trace }

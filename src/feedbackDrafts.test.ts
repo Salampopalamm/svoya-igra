@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { analysisReport, draftContext, formLink, reportText, type FeedbackDraft } from './feedbackDrafts'
+import { analysisReport, draftContext, formLink, reportText, topicForArea, type FeedbackDraft } from './feedbackDrafts'
 
 const draft: FeedbackDraft = {
   id: '1', at: 1, screen: 'Пульт ведущего', hall: false, element: 'Таймер', viewport: '1280 × 720',
@@ -43,4 +43,29 @@ it('передаёт в анкету только выбранный разде�
     expect(analysisReport(selected)).not.toContain(draft.report)
     expect(new URL(formLink(selected, 'idea.yml').href).searchParams.get('trace')).toBeNull()
   }
+})
+
+it('берёт заголовок из первой строки без повторного префикса, оставляет заметку целиком', () => {
+  const note = '[Баг] В зале не запускается видео\nОткрыл второй слайд'
+  const { searchParams } = new URL(formLink({ ...draft, note }, 'bug.yml').href)
+  expect(searchParams.get('title')).toBe('[Баг] В зале не запускается видео')
+  expect(searchParams.get('actual')).toBe(note)
+  expect(new URL(formLink({ ...draft, note: '   ' }, 'idea.yml').href).searchParams.has('title')).toBe(false)
+})
+
+it('передаёт сохранённое место даже без отчёта, а тип проблемы только в анкету бага', () => {
+  const selected: FeedbackDraft = { ...draft, place: 'Раунд 2 → География → 300 → Слайд 2', topic: 'none', area: 'hall' }
+  const bug = new URL(formLink(selected, 'bug.yml').href).searchParams
+  expect(bug.get('context')).toContain('Раунд 2 → География → 300 → Слайд 2')
+  expect(bug.get('context')).toContain('Зал и внешний вид')
+  expect(bug.has('trace')).toBe(false)
+  expect(new URL(formLink(selected, 'idea.yml').href).searchParams.get('context')).not.toContain('Зал и внешний вид')
+})
+
+it('выбор редактора и импорта подставляет журнал подготовки, если он есть', () => {
+  expect(topicForArea(draft, 'preparation')).toBe('none')
+  const withLog = { ...draft, diagnostics: { preparation: 'Импорт не завершился' } }
+  const topic = topicForArea(withLog, 'preparation')
+  expect(topic).toBe('preparation')
+  expect(reportText({ ...withLog, topic })).toBe('Импорт не завершился')
 })

@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { addMediaFile, MAX_FILE_MB } from '../db'
+import { notePreparation, preparationMedia } from '../feedbackPreparation'
 import { canAddPicture, columnsOf, contentMedia, layoutName, layoutOf, layoutsFor, MAX_PICTURES, withoutPicture } from '../pictures'
 import type { Content, MediaRef, PictureLayout } from '../types'
 import ClipEditor from './ClipEditor'
@@ -83,6 +84,9 @@ export function ContentEditor({ content, textLabel, placeholder, warning, onChan
   // Поставить файл первым (заменить прежний). Если выбрали сразу несколько картинок — остальные встают рядом.
   async function attach(files: File[]) {
     if (files.length === 0) return
+    const hash = window.location.hash
+    const kind = preparationMedia(files[0].type)
+    notePreparation(`Добавление на слайд · ${kind}`, hash)
     setError(null)
     setBusy(true)
     try {
@@ -95,7 +99,9 @@ export function ContentEditor({ content, textLabel, placeholder, warning, onChan
       const extra = ref.type === 'image' || ref.type === 'gif' ? await saveImages(rest, MAX_PICTURES - pictures.length) : []
       onChange((c) => ({ ...c, media: ref, ...(extra.length > 0 ? { more: [...(c.more ?? []), ...extra] } : {}) }))
       if (media) onMediaRemoved(media.id) // старый файл заменили новым
+      notePreparation(`Файл на слайде · ${kind}`, hash)
     } catch (e) {
+      notePreparation(`Не удалось добавить файл на слайд · ${kind}`, hash)
       setError(e instanceof Error ? e.message : 'Не получилось сохранить файл.')
     } finally {
       setBusy(false)
