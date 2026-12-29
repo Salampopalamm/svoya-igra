@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { deleteMediaIfUnused, getGame, onGameSavedElsewhere, saveGame } from './db'
+import { deleteMediaIfUnused, getGame, onGameSavedElsewhere, saveEdit } from './db'
 import { storageErrorText } from './storageError'
 import { notePreparation } from './feedbackPreparation'
 import type { Game } from './types'
@@ -20,6 +20,8 @@ export function useSavedGame(initialGame: Game) {
   const [saved, setSaved] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0) // «Попробовать снова» — записать ту же версию ещё раз
+  const [session] = useState(() => crypto.randomUUID())
+  const first = useRef(true)
   const removedMedia = useRef<string[]>([])
   const fromStorage = useRef(initialGame) // эта версия уже лежит в хранилище — сохранять её не нужно
   const savedRef = useRef(saved) // для слушателя других окон: есть ли несохранённая правка
@@ -32,8 +34,9 @@ export function useSavedGame(initialGame: Game) {
     if (game === fromStorage.current) return // ничего не меняли или только что взяли из хранилища
     const hash = window.location.hash
     let cancelled = false
-    const write = saveGame(game).then(
+    const write = saveEdit(game, session, first.current).then(
       async () => {
+        first.current = false
         for (const id of removedMedia.current.splice(0)) await deleteMediaIfUnused(id)
         if (cancelled) return
         setSaved(true)
@@ -52,7 +55,7 @@ export function useSavedGame(initialGame: Game) {
     return () => {
       cancelled = true
     }
-  }, [game, attempt])
+  }, [game, attempt, session])
 
   // Не всё записалось — браузер спросит «Покинуть сайт?», чтобы правка не пропала
   useEffect(() => {

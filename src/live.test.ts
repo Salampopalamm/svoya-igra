@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { formatTime, hasSavedState, loadRehearsal, loadState, newTimer, pauseTimer, restoreRehearsal, saveRehearsal, saveState, startTimer, timeLeft } from './live'
+import { formatTime, partySummary, hasSavedState, loadRehearsal, loadState, newTimer, pauseTimer, restoreRehearsal, saveRehearsal, saveState, startTimer, timeLeft } from './live'
 import { mergeProgress } from './game'
 import { freshState } from './play'
 import { APP_KEY } from './site'
@@ -23,6 +23,16 @@ describe('сохранение хода партии', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     for (const key of Object.keys(entries)) delete entries[key]
+  })
+
+  it('пустая партия открывается сразу, первый вопрос без баллов уже можно продолжить', () => {
+    const clean = freshState(game([round([cat('Тема', [q(100)])])]))
+    saveState(clean)
+    expect(partySummary(clean.game.id)).toBeNull()
+    saveState({ ...clean, current: { categoryId: 'c', questionId: 'q' } })
+    expect(partySummary(clean.game.id)?.played).toBe(0)
+    saveState(state)
+    expect(partySummary(state.game.id)?.played).toBe(1)
   })
 
   it('ошибка записи оставляет прежние партии и копии для репетиции', () => {

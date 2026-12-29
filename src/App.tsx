@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType, type ReactNode } from 'react'
 import ErrorBoundary, { ErrorScreen } from './components/ErrorBoundary'
 import { getGame } from './db'
-import { CHANNEL, closeSavedQuestion, type Message } from './live'
+import { CHANNEL, clearRehearsal, clearState, partySummary, closeSavedQuestion, type Message } from './live'
 import HostApp from './screens/HostApp'
 import LibraryApp from './screens/LibraryApp'
 import ScreenApp from './screens/ScreenApp'
@@ -154,6 +154,26 @@ function Placeholder({ text }: { text: string }) {
 
 // Пульт со страховкой: если сломался открытый вопрос — можно закрыть его и вернуться к табло, счёт останется
 function HostGuard({ game }: { game: Game }) {
+  const [resume, setResume] = useState(() => partySummary(game.id, game.rounds[0]?.id))
+  if (resume) {
+    const round = Math.max(0, game.rounds.findIndex(r => r.id === resume.roundId)) + 1
+    return <main className="grid min-h-screen place-items-center bg-bg p-5 text-white">
+      <section role="dialog" aria-labelledby="resume-title" className="flex w-full max-w-lg flex-col gap-4 rounded-2xl border border-line p-7">
+        <h1 id="resume-title" className="text-2xl font-bold">{resume.rehearsal ? 'Незавершённая репетиция' : 'Сохранённая партия'}</h1>
+        <p>{game.title} · Раунд {round} из {game.rounds.length} · Сыграно вопросов: {resume.played}</p>
+        <button className="min-h-11 rounded-lg bg-white px-5 font-semibold text-black" onClick={() => setResume(null)}>
+          {resume.rehearsal ? 'Продолжить репетицию' : 'Продолжить игру'}
+        </button>
+        <button className={BUTTON} onClick={() => {
+          if (!confirm('Сбросить счёт и ход партии, включая репетицию?')) return
+          clearRehearsal(game.id)
+          clearState(game.id)
+          setResume(null)
+        }}>Начать заново</button>
+        <a className={BUTTON} href="#/">Вернуться в библиотеку</a>
+      </section>
+    </main>
+  }
   return (
     <ErrorBoundary
       fallback={(error, retry) => (

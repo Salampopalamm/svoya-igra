@@ -1,3 +1,6 @@
+import { expired, pruneVersions, sameContent, type Snapshot, type TrashItem } from './history'
+import { clearState, clearRehearsal } from './live'
+import { allMediaIds } from './game'
 import { APP_KEY } from './site'
 import Dexie, { liveQuery, type EntityTable } from 'dexie'
 import { demoGame } from './data/demoGame'
@@ -14,6 +17,9 @@ import type { Content, Game, MediaFile, MediaRef, MediaType, Question } from './
 // Так замена картинки не трогает игру, а игра не раздувается от тяжёлых файлов.
 
 const db = new Dexie(APP_KEY) as Dexie & {
+  versions: EntityTable<Snapshot, 'id'>
+  trash: EntityTable<TrashItem, 'id'>
+  settings: EntityTable<{ id: string; enabled: boolean }, 'id'>
   games: EntityTable<Game, 'id'>
   drafts: EntityTable<StoredDraft, 'id'>
   media: EntityTable<MediaFile, 'id'>
@@ -43,6 +49,8 @@ db.version(2)
 // Версия 3: несколько черновиков. Старый черновик читаем из localStorage при открытии «Моих игр».
 db.version(3).stores({ drafts: 'id, updatedAt' })
 
+db.version(4).stores({ versions: 'id, gameId', trash: 'id, date', settings: 'id' })
+
 // Старые игры: вопрос с полем prompt превращаем в вопрос с одним слайдом
 type LegacyQuestion = Question & { prompt?: Content }
 
@@ -65,10 +73,14 @@ export function upgradeGame(game: Game): Game {
 
 // Все игры, новые сверху. Если игр нет — кладём тестовую, чтобы было с чем попробовать.
 export async function listGames(): Promise<Game[]> {
-  if ((await db.games.count()) === 0) {
-    await db.media.bulkPut(demoMediaFiles())
-    await db.games.put({ ...demoGame, updatedAt: Date.now() })
-  }
+  await db.transaction('rw', [db.games, db.settings, db.media], async () => {
+    if (await db.settings.get('initialized')) return
+    if (!(await db.games.count())) {
+      await db.media.bulkPut(demoMediaFiles())
+      await db.games.put({ ...demoGame, updatedAt: Date.now() })
+    }
+    await db.settings.put({ id: 'initialized', enabled: true })
+  })
   const games = await db.games.orderBy('updatedAt').reverse().toArray()
   return games.map(repairGame).filter((g): g is Game => !!g)
 }
@@ -88,14 +100,120 @@ export async function saveGame(game: Game) {
 // Поменять в сохранённой игре только часть (например, оформление), не трогая остальное.
 // Пульт так запоминает вид команд, не записывая в хранилище счёт текущей партии.
 export async function updateStoredGame(id: string, change: (g: Game) => Game) {
-  const game = await db.games.get(id)
-  if (!game) return
-  await db.games.put(change(repairGame(game) ?? game))
+  await db.transaction('rw', db.games, async () => {
+    const game = await db.games.get(id)
+    if (!game) return
+    const next = change(repairGame(game) ?? game)
+    if (!sameContent(game, next)) await db.games.put({ ...next, updatedAt: Date.now() })
+  })
   tellOtherWindows(id)
 }
 
-export function deleteGame(id: string) {
-  return db.games.delete(id)
+export function versionsFor(gameId: string) {
+  return db.versions.where({ gameId }).reverse().sortBy('date')
+}
+
+async function snapshot(game: Game, label = '', id: string = crypto.randomUUID()) {
+  const versions = await versionsFor(game.id)
+  const date = Math.max(Date.now(), (versions[0]?.date ?? 0) + 1)
+  const entry = { id, game, gameId: game.id, date, label }
+  await db.versions.add(entry)
+  await db.versions.bulkDelete(pruneVersions([entry, ...versions]).map(v => v.id))
+}
+
+// Первая правка за сеанс сохраняет исходник в той же транзакции, что и правку.
+export async function saveEdit(game: Game, session: string, first: boolean) {
+  await db.transaction('rw', [db.games, db.versions], async () => {
+    const current = await db.games.get(game.id)
+    if (!current) throw new Error('Игра удалена. Проверьте корзину.')
+    if (sameContent(current, game)) return
+    if (first && !(await db.versions.get(session))) await snapshot(current, '', session)
+    await db.games.put({ ...game, updatedAt: Date.now() })
+  })
+  tellOtherWindows(game.id)
+}
+
+export function nameVersion(id: string, label: string) {
+  return db.transaction('rw', [db.games, db.versions], async () => {
+    const game = await db.games.get(id)
+    if (!game || !label.trim()) throw new Error('Нужны игра и название версии.')
+    await snapshot(game, label.trim())
+  })
+}
+
+export async function restoreVersion(id: string) {
+  const gameId = await db.transaction('rw', [db.games, db.versions], async () => {
+    const version = await db.versions.get(id)
+    const current = version && await db.games.get(version.gameId)
+    if (!version || !current) throw new Error('Версия или игра уже удалена.')
+    await snapshot(current)
+    await db.games.put({ ...version.game, updatedAt: Date.now() })
+    return current.id
+  })
+  clearState(gameId)
+  clearRehearsal(gameId)
+  tellOtherWindows(gameId)
+}
+
+export async function dropVersion(id: string) {
+  await db.transaction('rw', db.tables, async () => {
+    const version = await db.versions.get(id)
+    if (!version) return
+    await db.versions.delete(id)
+    await deleteUnusedMedia(allMediaIds(version.game))
+  })
+}
+
+export function moveToTrash(id: string) {
+  return db.transaction('rw', [db.games, db.trash], async () => {
+    const game = await db.games.get(id)
+    if (!game) return
+    await db.trash.add({ id, game, date: Date.now() })
+    await db.games.delete(id)
+  })
+}
+
+export function undelete(id: string) {
+  return db.transaction('rw', [db.games, db.trash], async () => {
+    const item = await db.trash.get(id)
+    if (!item) throw new Error('Игра уже удалена.')
+    await db.games.add(item.game)
+    await db.trash.delete(id)
+  })
+}
+
+export async function setCleanup(enabled: boolean) {
+  await db.settings.put({ id: 'cleanup', enabled })
+}
+
+export async function trashInfo() {
+  const items = await db.trash.orderBy('date').reverse().toArray()
+  const enabled = !!(await db.settings.get('cleanup'))?.enabled
+  const versions = await db.versions.where('gameId').anyOf(items.map(i => i.id)).toArray()
+  const bytes = await mediaBytes([...items, ...versions].flatMap(i => allMediaIds(i.game)))
+  return { items, enabled, bytes }
+}
+
+// Без списка удаляем только просроченные записи и только при явном согласии.
+export async function purgeTrash(selected?: TrashItem[]) {
+  const ids = await db.transaction('rw', db.tables, async () => {
+    const items = await db.trash.toArray()
+    const targets = selected
+      ? items.filter(i => selected.some(s => s.id === i.id && s.date === i.date))
+      : expired(items, !!(await db.settings.get('cleanup'))?.enabled, Date.now())
+    const ids = targets.map(t => t.id)
+    if (!ids.length) return ids
+    const versions = await db.versions.where('gameId').anyOf(ids).toArray()
+    await db.versions.bulkDelete(versions.map(v => v.id))
+    await db.trash.bulkDelete(ids)
+    const media = [...targets, ...versions].flatMap(i => allMediaIds(i.game))
+    await deleteUnusedMedia([...new Set(media)])
+    return ids
+  })
+  for (const id of ids) {
+    clearState(id)
+    clearRehearsal(id)
+  }
 }
 
 // ---- Черновики мастера ----
@@ -215,8 +333,11 @@ export function getMedia(id: string) {
   return db.media.get(id)
 }
 
-export function saveMedia(file: MediaFile) {
-  return db.media.put(file)
+export function addImportedGame(game: Game, files: MediaFile[]) {
+  return db.transaction('rw', [db.games, db.media], async () => {
+    await db.media.bulkAdd(files)
+    await db.games.add({ ...game, updatedAt: Date.now() })
+  })
 }
 
 export const MAX_FILE_MB = 200
@@ -250,7 +371,7 @@ export async function addMediaFile(original: File): Promise<MediaRef> {
 
 // Повторно проверяем ссылки при удалении: список ненужных файлов мог устареть.
 export function deleteUnusedMedia(ids: string[]) {
-  return db.transaction('rw', [db.games, db.drafts, db.media], async () => {
+  return db.transaction('rw', [db.games, db.drafts, db.media, db.trash, db.versions], async () => {
     const used = await usedMediaRefs()
     if (used !== null) await db.media.bulkDelete(ids.filter((id) => !used.includes(id)))
   })
@@ -269,9 +390,9 @@ function legacyDraft() {
 }
 
 async function usedMediaRefs() {
-  const [games, drafts] = await Promise.all([db.games.toArray(), db.drafts.toArray()])
+  const records = await Promise.all([db.games.toArray(), db.drafts.toArray(), db.trash.toArray(), db.versions.toArray()])
   const legacy = legacyDraft()
-  return legacy === null ? null : JSON.stringify(games) + JSON.stringify(drafts) + legacy
+  return legacy === null ? null : JSON.stringify(records) + legacy
 }
 
 // Ненужные файлы: на них не ссылается ни одна игра и ни один черновик мастера.

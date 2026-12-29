@@ -213,9 +213,18 @@ export function clearState(gameId: string) {
 }
 
 // Начата ли у игры партия (для пометки в «Моих играх»)
-export function hasSavedState(gameId: string): boolean {
+export function partySummary(gameId: string, firstRound?: string) {
   const saved = loadState(gameId)
-  return !!saved?.game?.teams?.some((t) => t.score !== 0) || !!saved?.game?.rounds?.some((r) => r.categories.some((c) => c.questions.some((q) => q.played)))
+  if (!saved) return null
+  const played = saved.game.rounds.flatMap(r => r.categories).flatMap(c => c.questions).filter(q => q.played).length
+  if (!played && !saved.current && !saved.rehearsal && !saved.final && !saved.log?.length &&
+      !(firstRound && saved.roundId && firstRound !== saved.roundId) &&
+      !saved.game.teams.some(team => team.score !== 0)) return null
+  return { played, roundId: saved.roundId, rehearsal: saved.rehearsal }
+}
+
+export function hasSavedState(gameId: string, firstRound?: string): boolean {
+  return !!partySummary(gameId, firstRound)
 }
 
 // Репетиция: партия, какой она была до репетиции. Лежит отдельно — на случай перезагрузки пульта посреди репетиции.

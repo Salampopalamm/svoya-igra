@@ -1,12 +1,12 @@
 import type JSZipType from 'jszip'
 import { APP_KEY } from './site'
-import { addMediaFile, deleteMediaFiles, getMedia, saveGame, saveMedia } from './db'
+import { addMediaFile, deleteMediaFiles, getMedia, saveGame, addImportedGame } from './db'
 import { storageErrorText } from './storageError'
 import { repairGame } from './repairGame'
-import { allMediaIds } from './game'
+import { allMediaIds, allMediaRefs } from './game'
 import { browserCanPlay, decodeName, replaceMedia, siqToGame, type SiqResult } from './siq'
 import { parseXml } from './xml'
-import type { Game, MediaRef, MediaType } from './types'
+import type { Game, MediaFile, MediaRef, MediaType } from './types'
 import type { StoredDraft } from './wizard'
 
 // Файл игры (.zip): чтобы перенести игру на другой ноутбук или собрать её вне программы.
@@ -54,12 +54,13 @@ async function loadJSZip() {
 }
 
 // Собрать файл игры со всеми её картинками и музыкой
-export async function exportGame(game: Game): Promise<Blob> {
+export async function exportGame(game: Game, strict = false): Promise<Blob> {
   const JSZip = await loadJSZip()
   const zip = new JSZip()
   const media: MediaEntry[] = []
   for (const id of new Set(allMediaIds(game))) {
     const file = await getMedia(id)
+    if (!file && strict) throw new Error('В игре «' + game.title + '» не хватает медиафайла. Проверьте вопросы и оформление.')
     if (!file) continue // файла нет в этом браузере — игра всё равно сохранится, без него
     const mime = file.blob.type || 'application/octet-stream'
     const path = `media/${id}.${extensionOf(file.name, mime)}`
@@ -84,7 +85,7 @@ export type Imported = { game: Game; notes: string[] }
 // Открыть игру, черновик (.zip) или пакет SIGame (.siq). Файлы ложатся в хранилище браузера.
 // Игра и черновик получают новый id — повторное открытие не затрёт уже начатую копию.
 // onProgress — сколько файлов пакета уже сохранено (их бывает много, это небыстро)
-export async function importGame(file: File, onProgress?: (done: number, total: number) => void): Promise<Imported | { draft: StoredDraft }> {
+export async function openArchive(file: File) {
   const JSZip = await loadJSZip()
   let zip: JSZipType
   try {
@@ -93,6 +94,11 @@ export async function importGame(file: File, onProgress?: (done: number, total: 
     throw new Error(`«${file.name}» не удалось открыть. Нужен ZIP-файл игры или черновика либо пакет SIGame (.siq).`)
   }
 
+  return zip
+}
+
+export async function readArchive(zip: JSZipType, name: string, onProgress?: (done: number, total: number) => void, strict = false): Promise<Imported | { draft: StoredDraft }> {
+  const file = { name }
   if (!zip.file('game.json') && zip.file('draft.json')) {
     const { importDraftArchive } = await import('./draftFile')
     return { draft: await importDraftArchive(zip) }
@@ -117,6 +123,7 @@ export async function importGame(file: File, onProgress?: (done: number, total: 
     throw new Error('Файл сохранён более новой версией программы. Обновите страницу и попробуйте снова.')
   }
 
+  const files = new Map<string, MediaFile>()
   for (const entry of Array.isArray(manifest.media) ? manifest.media : []) {
     if (!entry || typeof entry.id !== 'string' || typeof entry.path !== 'string') continue // испорченная запись — пропускаем
     const data = zip.file(entry.path)
@@ -125,12 +132,21 @@ export async function importGame(file: File, onProgress?: (done: number, total: 
     const mime = entry.mime || mimeByExtension[ext] || 'application/octet-stream'
     const blob = new Blob([await data.async('arraybuffer')], { type: mime })
     const type = (['image', 'gif', 'video', 'audio'] as const).includes(entry.type) ? entry.type : 'image'
-    await saveMedia({ id: entry.id, type, name: String(entry.name ?? 'файл'), blob })
+    files.set(entry.id, { id: crypto.randomUUID(), type, name: String(entry.name ?? 'файл'), blob })
   }
 
   // Починенная игра (repairGame.ts): чего не хватало — заполнено, мусор выброшен
   const game = { ...repaired, id: crypto.randomUUID() }
-  await saveGame(game)
+  // Файл из архива не должен перезаписать медиа существующей игры или версии.
+  const refs = new Set(allMediaRefs(game))
+  const used = new Set<MediaFile>()
+  for (const ref of refs) {
+    const media = files.get(ref.id)
+    if (!media && strict) throw new Error('Нет файла «' + ref.name + '».')
+    if (media) used.add(media)
+    ref.id = media?.id ?? crypto.randomUUID()
+  }
+  await addImportedGame(game, [...used])
   return { game, notes: [] }
 }
 
@@ -223,9 +239,9 @@ export function exportedAt(): Record<string, number> {
   }
 }
 
-export function markExported(gameId: string) {
+export function markExported(gameId: string, at = Date.now()) {
   try {
-    localStorage.setItem(EXPORTED_KEY, JSON.stringify({ ...exportedAt(), [gameId]: Date.now() }))
+    localStorage.setItem(EXPORTED_KEY, JSON.stringify({ ...exportedAt(), [gameId]: at }))
   } catch {
     // хранилище недоступно — просто не напомним
   }

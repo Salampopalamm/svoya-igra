@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react'
 import { locatePreparation, notePreparation } from '../feedbackPreparation'
 import {
   deleteDraft,
-  deleteGame,
-  deleteMediaIfUnused,
+  moveToTrash,
+  purgeTrash,
   deleteUnusedMedia,
   findBigImages,
   findUnusedMedia,
@@ -17,8 +17,10 @@ import {
   watchDrafts,
 } from '../db'
 import { allMediaIds, copyGame } from '../game'
-import { exportedAt, exportFileName, exportGame, importGame, markExported } from '../gameFile'
-import { clearRehearsal, clearState, hasSavedState } from '../live'
+import { exportedAt, exportFileName, exportGame, openArchive, readArchive, markExported } from '../gameFile'
+import LibraryTools, { type Panel } from '../components/LibraryTools'
+import { unpackLibrary } from '../libraryFile'
+import { hasSavedState } from '../live'
 import type { Game } from '../types'
 import { DRAFT_STEPS, draftHref, draftStep, hasDraftChanges, type StoredDraft } from '../wizard'
 
@@ -41,7 +43,11 @@ export default function LibraryApp() {
     listGames().then(setGames) // испорченные игры listGames чинит сам
   }
 
-  useEffect(reload, [])
+  const [message, setMessage] = useState<{ text: string; error?: boolean; details?: string[] } | null>(null)
+  const [panel, setPanel] = useState<Panel | null>(null)
+  useEffect(() => {
+    void purgeTrash().catch(() => setMessage({ text: 'Не удалось проверить сроки хранения в корзине.', error: true })).finally(reload)
+  }, [])
 
   // Сохранность: просим браузер не стирать игры и показываем, сколько места они занимают
   const [safe, setSafe] = useState<boolean | null>(null)
@@ -89,13 +95,14 @@ export default function LibraryApp() {
   const [exported, setExported] = useState(exportedAt) // когда какую игру сохраняли файлом
 
   async function remove(game: Game) {
-    if (!window.confirm(`Удалить игру «${game.title}»? Это нельзя отменить.`)) return
-    await deleteGame(game.id)
-    clearState(game.id) // и сохранённую партию этой игры
-    clearRehearsal(game.id)
-    // Файлы этой игры больше не нужны, если их не использует другая игра (например, её копия)
-    for (const id of allMediaIds(game)) await deleteMediaIfUnused(id)
-    reload()
+    if (!window.confirm(`Переместить «${game.title}» в корзину вместе с версиями? Игру можно восстановить.`)) return
+    try {
+      await moveToTrash(game.id)
+      setMessage({ text: 'Игра в корзине. Восстановить её можно в разделе «Корзина».' })
+      reload()
+    } catch {
+      setMessage({ text: 'Не удалось переместить игру в корзину.', error: true })
+    }
   }
 
   // Копия игры: удобно начать новую игру с готовой и поменять вопросы
@@ -105,7 +112,6 @@ export default function LibraryApp() {
   }
 
   const [busy, setBusy] = useState<string | null>(null) // что сейчас делается: «Открываю…», «Собираю файл…»
-  const [message, setMessage] = useState<{ text: string; error?: boolean; details?: string[] } | null>(null)
 
   async function sendDraft(draft: StoredDraft) {
     setMessage(null)
@@ -150,7 +156,15 @@ export default function LibraryApp() {
     const opening = `Открываю «${file.name}» (${formatSize(file.size)})…${big ? ' Файл большой — это может занять несколько минут.' : ''}`
     setBusy(opening)
     try {
-      const opened = await importGame(file, (done, total) => setBusy(`${opening} Файлы: ${done} из ${total}.`))
+      const archive = await openArchive(file)
+      if (archive.file('Библиотека.json')) {
+        const { added, skipped, errors } = await unpackLibrary(archive, [...(games ?? []), ...drafts].map(g => g.title),
+          setBusy, title => confirm('«' + title + '» уже есть в библиотеке. ОК — добавить отдельную копию, Отмена — пропустить.'))
+        setMessage({ text: 'Добавлено: ' + added + '. Пропущено: ' + skipped + '. Ошибок: ' + errors.length + '.', error: !!errors.length, details: errors })
+        reload()
+        return
+      }
+      const opened = await readArchive(archive, file.name, (done, total) => setBusy(`${opening} Файлы: ${done} из ${total}.`))
       if ('draft' in opened) {
         notePreparation('Черновик добавлен в «Мои игры»', hash)
         setMessage({ text: `Черновик «${opened.draft.title.trim() || 'Игра без названия'}» добавлен.` })
@@ -184,15 +198,16 @@ export default function LibraryApp() {
     const big = size > BIG_ZIP
     setBusy(`Собираю файл «${game.title}» (около ${formatSize(size)})…${big ? ' Файл большой — это может занять несколько минут.' : ''}`)
     try {
+      const started = Date.now()
       const zip = await exportGame(game)
       const url = URL.createObjectURL(zip)
       const link = document.createElement('a')
       link.href = url
       link.download = exportFileName(game)
       link.click()
-      markExported(game.id)
+      markExported(game.id, started)
       setExported(exportedAt())
-      setMessage({ text: `Файл «${exportFileName(game)}» (${formatSize(zip.size)}) сохранён в папку загрузок.` })
+      setMessage({ text: `Файл «${exportFileName(game)}» (${formatSize(zip.size)}) отправлен на скачивание. Проверьте папку загрузок.` })
       setTimeout(() => URL.revokeObjectURL(url), 10_000)
     } catch {
       const hint = big
@@ -224,7 +239,7 @@ export default function LibraryApp() {
         </div>
         <label className="flex cursor-pointer flex-col gap-2 rounded-2xl border border-line bg-cell p-6 hover:border-white focus-within:border-white">
           <span className="text-xl font-bold">Открыть файл игры</span>
-          <span className="text-sm text-muted">Готовая игра или черновик (.zip), либо пакет SIGame (.siq).</span>
+          <span className="text-sm text-muted">Игра, черновик или архив библиотеки (.zip), либо пакет SIGame (.siq).</span>
           <input
             type="file"
             accept=".zip,.siq,application/zip"
@@ -294,6 +309,14 @@ export default function LibraryApp() {
           МОИ ИГРЫ{games ? ` · ${games.length}` : ''}
         </h2>
 
+        <div className="flex flex-wrap gap-3">
+          <button className="min-h-11 rounded-lg border border-line px-4 hover:bg-cell" disabled={!!busy || !games}
+            onClick={() => setPanel('archive')}>Сохранить архив</button>
+          <button className="min-h-11 rounded-lg border border-line px-4 hover:bg-cell" disabled={!!busy || !games}
+            onClick={() => setPanel('trash')}>Корзина</button>
+        </div>
+        {panel && games && <LibraryTools panel={typeof panel === 'object' ? games.find(g => g.id === panel.id) ?? panel : panel} games={games} drafts={drafts} close={() => setPanel(null)}
+          refresh={() => { reload(); setExported(exportedAt()) }} />}
         {games === null && <span className="text-muted">Загрузка…</span>}
 
         {games?.map((game) => {
@@ -306,10 +329,10 @@ export default function LibraryApp() {
           const copyAt = exported[game.id]
           // Есть ли свежая копия файлом: после неё игру не меняли
           const copy = !copyAt
-            ? 'копии файлом нет'
+            ? '○ Нет копии'
             : copyAt >= (game.updatedAt ?? 0)
-              ? `копия файлом ${new Date(copyAt).toLocaleDateString('ru-RU')} ✓`
-              : `копия файлом ${new Date(copyAt).toLocaleDateString('ru-RU')}, после неё игру меняли`
+              ? `✓ Копия актуальна · ${new Date(copyAt).toLocaleDateString('ru-RU')}`
+              : `↻ Есть изменения после экспорта · ${new Date(copyAt).toLocaleDateString('ru-RU')}`
           const freshCopy = !!copyAt && copyAt >= (game.updatedAt ?? 0)
 
           return (
@@ -323,8 +346,8 @@ export default function LibraryApp() {
                   {categories} категорий · {questions} вопросов{date ? ` · изменена ${date}` : ''}
                 </div>
                 <div className="text-sm text-muted">
-                  {hasSavedState(game.id) && <span className="font-semibold text-white">▶ партия идёт, счёт сохранён · </span>}
-                  <span className={freshCopy ? '' : 'text-white'}>{copy}</span>
+                  {hasSavedState(game.id, game.rounds[0]?.id) && <span className="font-semibold text-white">▶ партия идёт, счёт сохранён · </span>}
+                  <span title="Учитывается запуск скачивания. Проверьте, что файл сохранился." className={freshCopy ? 'text-muted' : 'font-semibold text-white'}>{copy}</span>
                 </div>
               </div>
               <a
@@ -360,12 +383,13 @@ export default function LibraryApp() {
               >
                 Дублировать
               </button>
+              <button className="min-h-11 rounded-lg border border-line px-4 hover:bg-cell" onClick={() => setPanel(game)}>Версии</button>
               <button
                 type="button"
                 onClick={() => remove(game)}
                 className="h-11 rounded-lg border border-line px-4 hover:bg-cell"
               >
-                Удалить
+                В корзину
               </button>
             </div>
           )
